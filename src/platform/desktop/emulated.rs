@@ -1,20 +1,29 @@
-//! USB devices that aren't there, to a Linux kernel that takes them for real: its `vhci-hcd` has the devices of another
-//! computer, and speaks USB/IP with them over a socket whose other end is here. From the kernel on, all is as it is with
-//! a controller in hand.
+//! Devices that aren't there, to a Linux kernel that takes them for real. Its `vhci-hcd` has the USB devices of another
+//! computer, and speaks USB/IP with them over a socket whose other end is here ([`Plugged`]). Its `uhid` has the HID
+//! devices some program speaks for, which is how BlueZ has Bluetooth's ([`Paired`]). From the kernel on, all is as it is
+//! with a controller in hand.
 //!
-//! `tools/in-linux.sh` runs these in a virtual machine: they need root, and `vhci-hcd` and `usbhid`.
+//! `tools/in-linux.sh` runs these in a virtual machine: they need root, and the kernel's modules.
 
-use super::super::Gamepads;
-use super::super::hid::{answer, gip_says};
-use super::*;
+use super::Gamepads;
+use super::devices::UsbId;
+use super::hid::{answer, described_xbox_one, gip_says};
+use super::ids::*;
+use super::usb::Commands;
 use crate::platform::Backend;
 use crate::{Button, Event, EventKind};
+use nusb::MaybeFuture;
+use nusb::descriptors::TransferType;
 use std::collections::{HashMap, VecDeque};
+use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// The class of HID interfaces.
+const HID: u8 = 3;
 
 /// How long anything here may take.
 const SOON: Duration = Duration::from_secs(10);
@@ -34,8 +43,10 @@ fn endpoint(address: u8, kind: TransferType) -> [u8; 7] {
     [7, 5, address, if kind == TransferType::Bulk { 2 } else { 3 }, 64, 0, 1]
 }
 
-/// What a gamepad's HID device says its reports are, which nobody here reads.
-const REPORTS: [u8; 23] = [5, 1, 9, 5, 0xa1, 1, 0x15, 0, 0x26, 0xff, 0, 0x75, 8, 0x95, 36, 0x85, 0x21, 9, 0x30, 0x81, 2, 0xc0, 0];
+/// A gamepad's report descriptor, with one input report of this number and so many bytes.
+fn reports(number: u8, length: u8) -> Vec<u8> {
+    vec![5, 1, 9, 5, 0xa1, 1, 0x15, 0, 0x26, 0xff, 0, 0x75, 8, 0x95, length, 0x85, number, 9, 0x30, 0x81, 2, 0xc0]
+}
 
 struct Device {
     id: UsbId,
@@ -43,6 +54,16 @@ struct Device {
     interfaces: Vec<Interface>,
     /// What it answers a packet with, on the endpoint whose number is the same.
     answers: Vec<(String, Vec<u8>)>,
+    /// What its HID interface says its reports are.
+    descriptor: Vec<u8>,
+    /// Its HID interface's feature reports.
+    features: Vec<Vec<u8>>,
+}
+
+impl Device {
+    fn new(id: UsbId, class: (u8, u8, u8), interfaces: Vec<Interface>) -> Device {
+        Device { id, class, interfaces, answers: Vec::new(), descriptor: reports(1, 63), features: Vec::new() }
+    }
 }
 
 #[derive(Default)]
@@ -198,7 +219,7 @@ impl Device {
                     for setting in 0..*settings {
                         all.extend([9, 4, number, setting, endpoints.len() as u8, *class, *subclass, *protocol, 0]);
                         if *class == HID {
-                            all.extend([9, 0x21, 0x11, 1, 0, 1, 0x22, REPORTS.len() as u8, 0]);
+                            all.extend([9, 0x21, 0x11, 1, 0, 1, 0x22, self.descriptor.len() as u8, 0]);
                         }
                         all.extend(endpoints.concat());
                     }
@@ -206,7 +227,8 @@ impl Device {
                 all[2] = all.len() as u8;
                 Some(all)
             }
-            [0x81, 6, 0, 0x22, ..] => Some(REPORTS.to_vec()),
+            [0x81, 6, 0, 0x22, ..] => Some(self.descriptor.clone()),
+            [0xa1, 1, number, 3, ..] => self.features.iter().find(|feature| feature[0] == number).cloned(),
             [0x80, 0, ..] => Some(vec![0, 0]),
             [0xc1, 1, ..] => Some(vec![0; 20]),
             // Set a configuration or an interface, go on after a stall, and a HID device's own.
@@ -251,18 +273,38 @@ fn driver(id: UsbId) -> Option<String> {
 /// One at a time: each finds every device there is.
 static TURN: Mutex<()> = Mutex::new(());
 
+/// Says what is logged, when.
+struct Told;
+
+impl log::Log for Told {
+    fn enabled(&self, about: &log::Metadata) -> bool {
+        about.target().starts_with("anypad")
+    }
+
+    fn log(&self, said: &log::Record) {
+        if self.enabled(said.metadata()) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            eprintln!("{:.4} {}", now.as_secs_f64() % 1000.0, said.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 fn turn() -> MutexGuard<'static, ()> {
+    // What is logged says why a controller wasn't found.
+    let _ = log::set_logger(&Told).map(|()| log::set_max_level(log::LevelFilter::Debug));
     TURN.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
 /// The GameCube adapter is taken from the kernel's driver, read through a stall, given back, and unplugged.
 #[test]
-#[ignore = "needs a Linux with vhci-hcd: tools/in-linux.sh"]
+#[ignore = "needs Linux as root: tools/in-linux.sh"]
 fn an_adapter() {
     let _turn = turn();
     const ADAPTER: UsbId = (VENDOR_NINTENDO, PRODUCT_NINTENDO_GAMECUBE_ADAPTER);
     let interface = ((HID, 0, 0), 1, vec![endpoint(0x81, TransferType::Interrupt), endpoint(0x02, TransferType::Interrupt)]);
-    let plugged = Plugged::new(0, Device { id: ADAPTER, class: (0, 0, 0), interfaces: vec![interface], answers: Vec::new() });
+    let plugged = Plugged::new(0, Device { descriptor: reports(0x21, 36), ..Device::new(ADAPTER, (0, 0, 0), vec![interface]) });
     soon("the kernel's driver", || driver(ADAPTER).filter(|driver| driver == "usbhid"));
 
     let mut gamepads = Gamepads::open().unwrap();
@@ -292,13 +334,13 @@ fn an_adapter() {
 
 /// An Xbox One controller, which says what it is in parts, and has a faster setting and an interface for its sound.
 #[test]
-#[ignore = "needs a Linux with vhci-hcd: tools/in-linux.sh"]
+#[ignore = "needs Linux as root: tools/in-linux.sh"]
 fn an_xbox_one_controller() {
     let _turn = turn();
     let class = (0xff, 71, 208);
     let first = (class, 2, vec![endpoint(0x02, TransferType::Interrupt), endpoint(0x82, TransferType::Interrupt)]);
     let (hello, answers) = gip_says();
-    let device = Device { id: (VENDOR_MICROSOFT, 0x02dd), class, interfaces: vec![first, (class, 1, Vec::new())], answers };
+    let device = Device { answers, ..Device::new((VENDOR_MICROSOFT, 0x02dd), class, vec![first, (class, 1, Vec::new())]) };
     let plugged = Plugged::new(1, device);
     plugged.says(2, Said::Packet(hello));
     let mut gamepads = Gamepads::open().unwrap();
@@ -314,32 +356,161 @@ fn an_xbox_one_controller() {
 
 /// HORI's Xbox 360 controllers are asked something first.
 #[test]
-#[ignore = "needs a Linux with vhci-hcd: tools/in-linux.sh"]
+#[ignore = "needs Linux as root: tools/in-linux.sh"]
 fn an_xbox_360_controller() {
     let _turn = turn();
     let interface = ((0xff, 93, 1), 1, vec![endpoint(0x81, TransferType::Interrupt), endpoint(0x01, TransferType::Interrupt)]);
-    let plugged = Plugged::new(2, Device { id: (VENDOR_HORI, 0xfff0), class: (0xff, 0xff, 0xff), interfaces: vec![interface], answers: Vec::new() });
+    let plugged = Plugged::new(2, Device::new((VENDOR_HORI, 0xfff0), (0xff, 0xff, 0xff), vec![interface]));
     let mut gamepads = Gamepads::open().unwrap();
     event(&mut gamepads, EventKind::Connected);
     assert!(plugged.state().asked_for.contains(&[0xc1, 1, 0, 1, 0, 0, 20, 0]));
+    // (Those dropped have it for a while yet.)
+    drop(std::mem::replace(&mut gamepads, Gamepads::open().unwrap()));
+    event(&mut gamepads, EventKind::Connected);
     let mut report = vec![0; 20];
     (report[1], report[3]) = (20, 0x10);
     plugged.says(1, Said::Packet(report));
     event(&mut gamepads, EventKind::Pressed(Button::South));
 }
 
-/// The interface a Switch 2 controller takes its commands on, whose answers are longer than a packet or aren't there.
-#[test]
-#[ignore = "needs a Linux with vhci-hcd: tools/in-linux.sh"]
-fn commands() {
-    let _turn = turn();
-    const PRO: UsbId = (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH2_PRO);
+const PRO: UsbId = (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH2_PRO);
+
+/// A Switch 2 controller, which takes commands on an interface beside its HID one.
+fn switch_2(answers: Vec<(String, Vec<u8>)>) -> Device {
     let hid = ((HID, 0, 0), 1, vec![endpoint(0x81, TransferType::Interrupt)]);
     let bulk = ((0xff, 0, 0), 1, vec![endpoint(0x02, TransferType::Bulk), endpoint(0x82, TransferType::Bulk)]);
+    Device { answers, descriptor: reports(5, 63), ..Device::new(PRO, (0, 0, 0), vec![hid, bulk]) }
+}
+
+/// The answers to commands may be longer than a packet, or not there.
+#[test]
+#[ignore = "needs Linux as root: tools/in-linux.sh"]
+fn commands() {
+    let _turn = turn();
     let said: Vec<u8> = (0..0x50).collect();
-    let _plugged = Plugged::new(3, Device { id: PRO, class: (0, 0, 0), interfaces: vec![hid, bulk], answers: vec![("0291".into(), said.clone())] });
+    let _plugged = Plugged::new(3, switch_2(vec![("0291".into(), said.clone())]));
     let mut commands = Commands::of(|device| (device.vendor_id(), device.product_id()) == PRO).unwrap();
     assert_eq!(commands.send(&[2, 0x91, 0, 1]).unwrap(), said);
     assert_eq!(commands.send(&[3, 0x91, 0, 1]).unwrap(), []);
     assert_eq!(commands.send(&[2, 0x91, 0, 1]).unwrap(), said);
+}
+
+/// A Switch 2 controller is set up by its commands, and read as the kernel's HID device.
+#[test]
+#[ignore = "needs Linux as root: tools/in-linux.sh"]
+fn a_switch_2_controller() {
+    let _turn = turn();
+    let plugged = Plugged::new(4, switch_2(vec![(String::new(), vec![1])]));
+    let mut gamepads = Gamepads::open().unwrap();
+    event(&mut gamepads, EventKind::Connected);
+    assert!(plugged.state().heard.iter().any(|(endpoint, command)| *endpoint == 2 && command[..2] == [3, 0x91]), "{:?}", plugged.state().heard);
+    // (Those dropped have it for a while yet.)
+    drop(std::mem::replace(&mut gamepads, Gamepads::open().unwrap()));
+    event(&mut gamepads, EventKind::Connected);
+    let mut report = vec![0; 64];
+    (report[0], report[5]) = (5, 0x04);
+    plugged.says(1, Said::Packet(report));
+    event(&mut gamepads, EventKind::Pressed(Button::South));
+}
+
+/// Another maker's for the PlayStation 5, found when it is plugged in and asked for a feature report.
+#[test]
+#[ignore = "needs Linux as root: tools/in-linux.sh"]
+fn a_hid_controller_over_usb() {
+    let _turn = turn();
+    let mut gamepads = Gamepads::open().unwrap();
+    for _ in 0..2 {
+        let interface = ((HID, 0, 0), 1, vec![endpoint(0x84, TransferType::Interrupt), endpoint(0x03, TransferType::Interrupt)]);
+        let mut says = vec![0; 48];
+        (says[0], says[2], says[4]) = (3, 0x28, 0x40);
+        let plugged = Plugged::new(5, Device { features: vec![says], ..Device::new((VENDOR_HORI, 0xfff1), (0, 0, 0), vec![interface]) });
+        event(&mut gamepads, EventKind::Connected);
+        let mut report = vec![0; 64];
+        report[..9].copy_from_slice(&[1, 0x80, 0x80, 0x80, 0x80, 0, 0, 0, 0x28]);
+        plugged.says(4, Said::Packet(report));
+        event(&mut gamepads, EventKind::Pressed(Button::South));
+        drop(plugged);
+        event(&mut gamepads, EventKind::Disconnected);
+    }
+}
+
+/// A controller of Bluetooth's, till it is dropped.
+struct Paired(Arc<File>);
+
+impl Paired {
+    /// One whose feature reports are these, by their numbers, just as it hands them over.
+    fn new((vendor, product): UsbId, name: &str, descriptor: &[u8], features: Vec<(u8, Vec<u8>)>) -> Paired {
+        let file = Arc::new(File::options().read(true).write(true).open("/dev/uhid").unwrap());
+        let field = |text: &str, length: usize| text.bytes().chain(std::iter::repeat(0)).take(length).collect::<Vec<_>>();
+        let words = [u32::from(vendor), product.into(), 0x100, 0].map(u32::to_ne_bytes).concat();
+        let lengths = [descriptor.len() as u16, 5].map(u16::to_ne_bytes).concat();
+        Self::tell(&file, 11, &[field(name, 128), field("", 64), field("aa:bb:cc:dd:ee:ff", 64), lengths, words, descriptor.to_vec()].concat());
+        let kernel = file.clone();
+        std::thread::spawn(move || {
+            let mut said = [0; 4380];
+            while (&*kernel).read(&mut said).is_ok() {
+                let (kind, id, number) = (u32::from_ne_bytes(said[..4].try_into().unwrap()), &said[4..8], said[8]);
+                match kind {
+                    9 => {
+                        let feature = features.iter().find(|(of, _)| *of == number).map(|(_, feature)| feature.as_slice());
+                        let (error, feature) = feature.map_or((5_u16, &[][..]), |feature| (0, feature));
+                        Self::tell(&kernel, 10, &[id, &error.to_ne_bytes(), &(feature.len() as u16).to_ne_bytes(), feature].concat());
+                    }
+                    13 => Self::tell(&kernel, 14, &[id, &[0, 0]].concat()),
+                    _ => {}
+                }
+            }
+        });
+        Paired(file)
+    }
+
+    fn tell(mut kernel: &File, kind: u32, said: &[u8]) {
+        // (It may be gone.)
+        let _ = kernel.write_all(&[&kind.to_ne_bytes(), said].concat());
+    }
+
+    fn says(&self, report: &[u8]) {
+        Self::tell(&self.0, 12, &[&(report.len() as u16).to_ne_bytes(), report].concat());
+    }
+}
+
+impl Drop for Paired {
+    fn drop(&mut self) {
+        Self::tell(&self.0, 1, &[]);
+    }
+}
+
+/// An Xbox One controller over Bluetooth, whose reports are read by their descriptor.
+#[test]
+#[ignore = "needs Linux as root: tools/in-linux.sh"]
+fn a_controller_over_bluetooth() {
+    let _turn = turn();
+    let paired = Paired::new((VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_S_REV2_BLUETOOTH), "Xbox Wireless Controller", &described_xbox_one(), Vec::new());
+    let mut gamepads = Gamepads::open().unwrap();
+    event(&mut gamepads, EventKind::Connected);
+    let mut report = [0; 17];
+    (report[0], report[14]) = (1, 0x10);
+    [2, 4, 6, 8].into_iter().for_each(|middle| report[middle] = 0x80);
+    paired.says(&report);
+    event(&mut gamepads, EventKind::Pressed(Button::North));
+    paired.says(&[2, 1]);
+    event(&mut gamepads, EventKind::Pressed(Button::Guide));
+    drop(paired);
+    event(&mut gamepads, EventKind::Disconnected);
+}
+
+/// The first Steam Controller over Bluetooth. Its answers come with their number twice or without it, by BlueZ's version.
+#[test]
+#[ignore = "needs Linux as root: tools/in-linux.sh"]
+fn a_steam_controller_over_bluetooth() {
+    let _turn = turn();
+    for number in [&[3, 3][..], &[]] {
+        let mut answer = [number, &[0xc0, 0x83]].concat();
+        answer.resize(number.len() + 19, 0);
+        let paired = Paired::new((VENDOR_VALVE, 0x1106), "SteamController", &reports(3, 19), vec![(3, answer)]);
+        let mut gamepads = Gamepads::open().unwrap();
+        event(&mut gamepads, EventKind::Connected);
+        drop(paired);
+        event(&mut gamepads, EventKind::Disconnected);
+    }
 }

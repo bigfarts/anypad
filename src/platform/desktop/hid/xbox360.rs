@@ -113,7 +113,7 @@ mod tests {
     /// A receiver's controller is there while it says so, whatever else it says.
     #[test]
     fn a_receivers_controller_comes_and_goes() {
-        let info = Info { id: (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRELESS_RECEIVER), usage: (1, 5), ..Info::default() };
+        let info = Info { id: (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRELESS_RECEIVER), ..Info::default() };
         let mut bench = Bench::new(info, Script::default(), &[]);
         assert!(bench.found.is_some() && bench.pad.is_none());
         let mut said = [0; 29];

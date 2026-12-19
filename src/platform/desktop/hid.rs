@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod against_sdl;
 mod controller;
+mod descriptor;
 mod flydigi;
 mod gamecube;
 mod gip;
@@ -20,6 +21,8 @@ mod xbox_one;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use controller::bench::answer;
 pub(super) use controller::{Device, Key, News, Reader, Sent};
+#[cfg(target_os = "linux")]
+pub(super) use descriptor::usages;
 pub(super) use switch::Half;
 
 use super::devices::{self, PadType, UsbId};
@@ -27,6 +30,7 @@ use super::ids::*;
 use crate::platform::pads::Pad;
 use crate::{Axis, Button};
 use controller::{Controller, Gone};
+use descriptor::Usage;
 use std::time::Duration;
 
 /// Every kind of controller with a driver, in the order they are asked.
@@ -82,8 +86,10 @@ pub(super) struct Info {
     pub class: (u8, u8, u8),
     /// Whether the 360Controller driver has it, which turns its sticks' vertical axes around (macOS).
     pub driver_360: bool,
-    /// The usage page and the usage of what it says it is; zeros if the system doesn't know.
-    pub usage: (u16, u16),
+    /// What it says it is, which may be several things; nothing if the system doesn't know.
+    pub usages: Vec<Usage>,
+    /// What it says its reports have, if the system hands that over.
+    pub descriptor: Vec<u8>,
     pub maker: String,
     pub product: String,
     pub serial: String,
@@ -106,7 +112,10 @@ impl Info {
     /// Whether it says it is something to play with. Nothing else is opened: macOS asks its user before a program may
     /// read a keyboard.
     fn for_games(&self) -> bool {
-        let (page, usage) = self.usage;
+        self.usages.is_empty() || self.usages.iter().any(|usage| self.is_for_games(*usage))
+    }
+
+    fn is_for_games(&self, (page, usage): Usage) -> bool {
         match self.id.0 {
             _ if page == 0 => matches!(usage, 0 | USAGE_GENERIC_JOYSTICK | USAGE_GENERIC_GAMEPAD | USAGE_GENERIC_MULTIAXISCONTROLLER),
             // (These say they are something of their own, beside their mouse and keyboard. Over Bluetooth it is all one.)
@@ -196,6 +205,12 @@ pub(super) fn gip_says() -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
     (gip::tests::hello([1, 2]), gip::tests::says_it_is("Windows.Xbox.Input.Gamepad", &[]))
 }
 
+/// What Linux says the reports of one over Bluetooth have.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn described_xbox_one() -> Vec<u8> {
+    against_sdl::described_xbox_one()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,7 +243,8 @@ mod tests {
 
     #[test]
     fn only_what_is_for_games_is_read() {
-        let usage = |id, usage| Info { id, usage, ..Info::default() }.for_games();
+        let usage = |id, usage| Info { id, usages: vec![usage], ..Info::default() }.for_games();
+        assert!(Info { id: (VENDOR_SONY, 1), usages: vec![(1, 6), (1, 5)], ..Info::default() }.for_games());
         assert!(usage((VENDOR_SONY, 1), (1, 5)) && usage((VENDOR_SONY, 1), (0, 0)));
         assert!(!usage((VENDOR_SONY, 1), (1, 6)) && !usage((VENDOR_SONY, 1), (0xff00, 5)));
         assert!(usage((VENDOR_VALVE, 1), (0xff00, 1)) && !usage((VENDOR_VALVE, 1), (1, 6)) && !usage((VENDOR_VALVE, 1), (1, 2)));

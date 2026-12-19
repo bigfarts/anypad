@@ -6,7 +6,7 @@ mod mappings;
 use super::hid::{Device, Info, Reader};
 use super::ids::*;
 use super::usb::Commands;
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFRunLoop, CFRunLoopMode, CFRunLoopRunResult, CFString, kCFRunLoopDefaultMode};
+use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFRunLoop, CFRunLoopMode, CFRunLoopRunResult, CFString, kCFRunLoopDefaultMode};
 use objc2_io_kit::{
     IOHIDDevice, IOHIDManager, IOHIDReportType, IOObjectConformsTo, IOObjectRelease, IOObjectRetain, IORegistryEntrySearchCFProperty, IOReturn,
     IOServiceGetBusyState, IOServiceGetMatchingService, io_service_t, kIORegistryIterateParents, kIORegistryIterateRecursively, kIOReturnSuccess,
@@ -80,11 +80,23 @@ fn info(device: &IOHIDDevice) -> Info {
         class: (0, 0, 0),
         // SAFETY: a service the device holds, and a name that ends in a zero.
         driver_360: unsafe { IOObjectConformsTo(device.service(), &mut io_name(c"Xbox360ControllerClass")) },
-        usage: (number("PrimaryUsagePage"), number("PrimaryUsage")),
+        usages: usages(device),
         maker: text("Manufacturer"),
         product: text("Product"),
         serial: text("SerialNumber"),
+        ..Info::default()
     }
+}
+
+/// What a device says it is.
+fn usages(device: &IOHIDDevice) -> Vec<(u16, u16)> {
+    let Some(pairs) = device.property(&CFString::from_static_str("DeviceUsagePairs")).and_then(|pairs| pairs.downcast::<CFArray>().ok()) else {
+        return Vec::new();
+    };
+    // SAFETY: what this is of every device.
+    let pairs = unsafe { CFRetained::cast_unchecked::<CFArray<CFDictionary<CFString, CFNumber>>>(pairs) };
+    let number = |pair: &CFDictionary<CFString, CFNumber>, key| pair.get(&CFString::from_static_str(key))?.as_i64().map(|number| number as u16);
+    pairs.iter().filter_map(|pair| Some((number(&pair, "DeviceUsagePage")?, number(&pair, "DeviceUsage")?))).collect()
 }
 
 /// Which of its USB device's interfaces a HID device is, which is a thing said of one it is attached through.

@@ -9,7 +9,9 @@ set -e
 kernel=$1 modules=$2 libraries=$3 busybox=$4 binary=$5; shift 5
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/root/lib" "$work/root/modules" "$work/root/proc" "$work/root/sys" "$work/root/dev" "$work/root/tmp"
-cp "$busybox" "$work/root/busybox"; cp "$binary" "$work/root/binary"; cp -L "$libraries"/*.so* "$work/root/lib/"
+cp "$busybox" "$work/root/busybox"; cp -L "$libraries"/*.so* "$work/root/lib/"
+# (Of a file that has only just been linked, macOS's cp may leave parts out.)
+cat "$binary" > "$work/root/binary"
 # Each module after the ones it needs.
 load() {
     line=$(grep -E "/$1\.ko[^:]*:" "$modules/modules.dep") || return 0
@@ -18,7 +20,7 @@ load() {
     [ -e "$work/root/modules/$1.ko" ] && return 0
     gzip -dc "$modules/$file" > "$work/root/modules/$1.ko"; echo "$1" >> "$work/order"
 }
-for module in usbcore vhci-hcd usbhid hid-generic uhid; do load $module; done
+for module in usbcore vhci-hcd usbhid hid-generic hid-microsoft hid-steam uhid; do load $module; done
 {
     echo '#!/busybox sh'
     echo '/busybox mount -t proc none /proc; /busybox mount -t sysfs none /sys; /busybox mount -t devtmpfs none /dev'
@@ -31,5 +33,5 @@ chmod +x "$work/root/init" "$work/root/busybox" "$work/root/binary"
 (cd "$work/root" && find . | cpio -o -H newc 2>/dev/null | gzip -1) > "$work/initramfs"
 qemu-system-aarch64 -machine virt -accel hvf -cpu host -smp 4 -m 1024 -nographic -no-reboot -nic none \
     -kernel "$kernel" -initrd "$work/initramfs" -append "console=ttyAMA0 quiet panic=-1" > "$work/said" < /dev/null
-tr -d '\r' < "$work/said"
+LC_ALL=C tr -d '\r' < "$work/said"
 grep -q '^exit: 0' "$work/said"

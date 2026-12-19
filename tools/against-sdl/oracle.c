@@ -6,7 +6,8 @@
  *
  * What the controller says: f<hex> is a feature report, r<hex> an input report it has sent before it is opened, and
  * a<hex>=<hex> an input report it answers an output report with that starts with the first, in which dots are any
- * digits. c<hex>=<hex> is the same for the commands it takes on its second USB interface. Then each line of input is r<hex>, an input report, or w<milliseconds>, a wait. Each is answered with the
+ * digits. c<hex>=<hex> is the same for the commands it takes on its second USB interface, and d<hex> is its report
+ * descriptor. Then each line of input is r<hex>, an input report, or w<milliseconds>, a wait. Each is answered with the
  * gamepad's state: "-" if there is none, or its buttons' bits and its six axes.
  */
 #include "SDL_internal.h"
@@ -25,7 +26,7 @@ typedef struct { const char *asked; Report said; } Answer;
 
 static Uint64 now = SDL_NS_PER_SECOND;
 static struct SDL_hid_device_info info;
-static Report features[256], queue[64];
+static Report features[256], queue[64], descriptor;
 static Answer answers[32], commands[32];
 static int queued, answering, commanding;
 /* What the second interface has still to say. */
@@ -98,7 +99,11 @@ int SDL_hid_get_feature_report(SDL_hid_device *dev, unsigned char *data, size_t 
     return (int)length;
 }
 int SDL_hid_get_input_report(SDL_hid_device *dev, unsigned char *data, size_t length) { return -1; }
-int SDL_hid_get_report_descriptor(SDL_hid_device *dev, unsigned char *buf, size_t size) { return -1; }
+int SDL_hid_get_report_descriptor(SDL_hid_device *dev, unsigned char *buf, size_t size)
+{
+    memcpy(buf, descriptor.data, descriptor.length);
+    return descriptor.length ? descriptor.length : -1;
+}
 int SDL_hid_read_timeout(SDL_hid_device *dev, unsigned char *data, size_t length, int milliseconds)
 {
     if (!queued) {
@@ -261,6 +266,8 @@ int main(int argc, char **argv)
             features[report.data[0]] = report;
         } else if (argv[i][0] == 'a') {
             answers[answering++] = (Answer){ argv[i] + 1, read_hex(strchr(argv[i], '=') + 1) };
+        } else if (argv[i][0] == 'd') {
+            descriptor = report;
         } else if (argv[i][0] == 'c') {
             commands[commanding++] = (Answer){ argv[i] + 1, read_hex(strchr(argv[i], '=') + 1) };
         } else {

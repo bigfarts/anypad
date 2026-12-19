@@ -40,6 +40,10 @@ nusb = "0.2"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
 objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "hid", "libc"] }
 
+# Linux's HID devices.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["event", "fs"] }
+
 # Android: the native methods the activity's Kotlin hands a gamepad's events to (android/), and the system's list of
 # input devices.
 [target.'cfg(target_os = "android")'.dependencies]

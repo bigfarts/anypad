@@ -79,7 +79,7 @@ struct Case {
 
 impl Case {
     fn new(what: &'static str, id: UsbId, bluetooth: bool, report: Report) -> Case {
-        let info = Info { id, bluetooth, version: 0x100, usage: (1, 5), product: "Controller".into(), ..Info::default() };
+        let info = Info { id, bluetooth, version: 0x100, usages: vec![(1, 5)], product: "Controller".into(), ..Info::default() };
         Case { what, info, script: Script::default(), upright: false, triggers: 2, hello: None, talks: true, report }
     }
 
@@ -96,7 +96,7 @@ impl Case {
     /// An interface read over raw USB, which is told by its class, subclass and protocol.
     fn raw(self, class: (u8, u8, u8)) -> Case {
         let mut case = self.interface(0);
-        (case.info.class, case.info.usage) = (class, (0, 0));
+        (case.info.class, case.info.usages) = (class, Vec::new());
         case
     }
 
@@ -251,6 +251,43 @@ fn playstation_3() -> Vec<Case> {
     ]
 }
 
+/// What a report has: the first's usage page and usage, how many bits each has, how many there are, with the usages after
+/// that, and how many bits fill it up.
+type Part = (u8, u16, u8, u8, u8);
+
+/// A report descriptor, with each report's number.
+fn describes(reports: &[(u8, &[Part])]) -> Vec<u8> {
+    let mut descriptor = vec![5, 1, 9, 5, 0xa1, 1];
+    for (number, parts) in reports {
+        descriptor.extend([0x85, *number]);
+        for (page, usage, bits, count, filled) in *parts {
+            let ([low, high], [last_low, last_high]) = (usage.to_le_bytes(), (usage + u16::from(*count) - 1).to_le_bytes());
+            descriptor.extend([5, *page, 0x1a, low, high, 0x2a, last_low, last_high, 0x75, *bits, 0x95, *count, 0x81, 2]);
+            if *filled > 0 {
+                descriptor.extend([0x75, *filled, 0x95, 1, 0x81, 3]);
+            }
+        }
+    }
+    descriptor.push(0xc0);
+    descriptor
+}
+
+const STICK: Part = (1, 0x30, 16, 2, 0);
+const OTHER_STICK: [Part; 2] = [(1, 0x32, 16, 1, 0), (1, 0x35, 16, 1, 0)];
+const PEDALS: [Part; 2] = [(2, 0xc5, 10, 1, 6), (2, 0xc4, 10, 1, 6)];
+const AROUND: Part = (1, 0x39, 4, 1, 4);
+const FIFTEEN: Part = (9, 1, 1, 15, 1);
+
+/// An Xbox One controller's, with these after its left stick, and its guide button in a report of its own.
+fn xbox_ones(parts: &[&[Part]]) -> Vec<u8> {
+    describes(&[(1, &[&[STICK][..], &parts.concat()].concat()), (2, &[(12, 0x223, 1, 1, 7)])])
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn described_xbox_one() -> Vec<u8> {
+    xbox_ones(&[&OTHER_STICK, &PEDALS, &[AROUND, FIFTEEN, (12, 0x224, 1, 1, 7)]])
+}
+
 fn xbox_one() -> Vec<Case> {
     /// A state report, or now and then another.
     fn report<const LENGTH: usize>(dice: &mut Dice) -> Vec<u8> {
@@ -268,9 +305,28 @@ fn xbox_one() -> Vec<Case> {
             _ => report::<LENGTH>(dice),
         }
     }
+    /// Now and then its guide button, in a report of its own.
+    fn described<const LENGTH: usize>(dice: &mut Dice) -> Vec<u8> {
+        if dice.roll() % 8 == 0 { anyhow(dice, 2, &[2]) } else { anyhow(dice, LENGTH, &[1]) }
+    }
     // (SDL takes its triggers' ten bits for 1024ths, all but the last.)
     let case = |what, product, report| Case { triggers: 32, ..Case::new(what, (VENDOR_MICROSOFT, product), true, report) };
+    let has = |what, product, report, parts: &[&[Part]]| {
+        let mut case = case(what, product, report);
+        case.info.descriptor = xbox_ones(parts);
+        case
+    };
     vec![
+        has("Xbox One S, described", PRODUCT_XBOX_ONE_S_REV2_BLUETOOTH, described::<17>, &[&OTHER_STICK, &PEDALS, &[AROUND, FIFTEEN, (12, 0x224, 1, 1, 7)]]),
+        has("Xbox Series X, described", PRODUCT_XBOX_SERIES_X_BLE, described::<17>, &[&OTHER_STICK, &PEDALS, &[AROUND, FIFTEEN, (12, 0xb2, 1, 1, 7)]]),
+        has("Xbox One S, described with twelve", PRODUCT_XBOX_ONE_S_REV1_BLUETOOTH, described::<16>, &[
+            &[(1, 0x33, 16, 2, 0), (1, 0x32, 10, 1, 6), (1, 0x35, 10, 1, 6), AROUND, (9, 1, 1, 12, 4)],
+        ]),
+        has("Xbox Elite 2, described", PRODUCT_XBOX_ONE_ELITE_SERIES_2_BLE, described::<18>, &[
+            &OTHER_STICK,
+            &PEDALS,
+            &[AROUND, FIFTEEN, (12, 0x85, 1, 1, 7), (12, 0x81, 4, 1, 4)],
+        ]),
         case("Xbox One S, first", PRODUCT_XBOX_ONE_S_REV1_BLUETOOTH, guide_apart::<16>),
         case("Xbox One S", PRODUCT_XBOX_ONE_S_REV2_BLUETOOTH, report::<17>),
         case("Xbox One S, guide apart", PRODUCT_XBOX_ONE_S_REV2_BLUETOOTH, guide_apart::<17>),
@@ -591,14 +647,17 @@ impl Oracle {
         let mut child = Command::new(program)
             .args([info.id.0, info.id.1, info.version].map(|id| format!("{id:x}")))
             .arg(u8::from(info.bluetooth).to_string())
-            .args([info.usage.0, info.usage.1].map(|usage| format!("{usage:x}")))
+            .args(info.usages.first().map_or([0, 0], |usage| [usage.0, usage.1]).map(|usage| format!("{usage:x}")))
             .args([&info.serial, &info.maker, &info.product])
             .arg(info.interface.map_or("-1".into(), |interface| interface.to_string()))
             .args([info.class.0, info.class.1, info.class.2].map(|part| part.to_string()))
             .args(case.script.features.values().map(|report| format!("f{}", hex(report))))
             .args(case.script.answers.iter().map(|(asked, said)| format!("a{asked}={}", hex(said))))
             .args(case.script.commands.iter().map(|(asked, said)| format!("c{asked}={}", hex(said))))
+            .args((!info.descriptor.is_empty()).then(|| format!("d{}", hex(&info.descriptor))))
             .args(first.iter().map(|report| format!("r{}", hex(report))))
+            // (It has one against twelve buttons, which it reads all the same.)
+            .env("SDL_ASSERT", "ignore")
             .env("SDL_JOYSTICK_HIDAPI_VERTICAL_JOY_CONS", u8::from(case.upright).to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

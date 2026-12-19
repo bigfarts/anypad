@@ -2,9 +2,6 @@
 //! its own for them, and Nintendo's GameCube adapter on the others. The Switch 2's controllers have a HID device and,
 //! beside it, an interface that takes [`Commands`].
 
-#[cfg(all(test, target_os = "linux"))]
-mod emulated;
-
 use super::devices::UsbId;
 use super::hid::{Device, Info, Reader};
 use super::ids::*;
@@ -19,13 +16,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::Thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often the thread that finds devices looks whether it is wanted.
 const LOOKS: Duration = Duration::from_secs(1);
 
 /// How long a device may take for what it is sent.
 const SENT: Duration = Duration::from_secs(1);
+
+/// How long an interface may be busy. (A controller's thread lets go of one within half that after nobody wants it.)
+const BUSY: Duration = Duration::from_secs(1);
 
 /// The class of HID interfaces.
 const HID: u8 = 3;
@@ -127,6 +127,17 @@ struct Opened {
     _taken: Taken,
 }
 
+/// Claim an interface, which whoever had it before may still be about to let go of.
+fn claimed(claim: impl Fn() -> Result<Interface, nusb::Error>) -> Result<Interface, nusb::Error> {
+    let until = Instant::now() + BUSY;
+    loop {
+        match claim() {
+            Err(why) if why.kind() == nusb::ErrorKind::Busy && Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            claimed => return claimed,
+        }
+    }
+}
+
 /// An interface taken from the system's own driver.
 struct Taken {
     device: nusb::Device,
@@ -159,7 +170,7 @@ fn choose_settings(device: &nusb::Device, first: &Interface, id: UsbId) {
 
 impl Opened {
     fn new(device: nusb::Device, number: u8, id: UsbId) -> io::Result<Opened> {
-        let interface = device.detach_and_claim_interface(number).wait()?;
+        let interface = claimed(|| device.detach_and_claim_interface(number).wait())?;
         let taken = Taken { device, number };
         let (class, subclass) = interface.descriptor().map_or((0, 0), |about| (about.class(), about.subclass()));
         let hid = class == HID;
@@ -235,18 +246,19 @@ impl Device for Opened {
 }
 
 /// The interface some controllers have beside their HID one, which takes commands and answers them.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(windows, allow(dead_code))]
 pub(super) struct Commands {
     commands: Endpoint<Bulk, Out>,
     answers: Endpoint<Bulk, In>,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(windows, allow(dead_code))]
 impl Commands {
     /// The one of the device that `is_it`.
     pub fn of(is_it: impl Fn(&DeviceInfo) -> bool) -> io::Result<Commands> {
         let device = nusb::list_devices().wait()?.find(|device| is_it(device)).ok_or(io::ErrorKind::NotFound)?;
-        let interface = device.open().wait()?.claim_interface(1).wait()?;
+        let device = device.open().wait()?;
+        let interface = claimed(|| device.claim_interface(1).wait())?;
         Ok(Commands { commands: endpoint(&interface)?, answers: endpoint(&interface)? })
     }
 

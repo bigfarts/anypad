@@ -3,11 +3,13 @@
 //! What a controller says over HID is the same on all of them, so each kind's driver is here once, in [`hid`]. A
 //! system's own module lists and opens its HID devices, and reads the interfaces of its own it has for joysticks.
 //! What is no HID device to a system is read over raw USB, in [`usb`].
-//! (macOS's HID devices are in. Windows's and Linux's are still to come, and so are the interfaces of their own.)
+//! (macOS's and Linux's HID devices are in. Windows's are still to come, and so are the interfaces of their own.)
 
 mod devices;
+#[cfg(all(test, target_os = "linux"))]
+mod emulated;
 mod guid;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(windows, allow(dead_code))]
 mod hid;
 #[rustfmt::skip]
 mod ids;

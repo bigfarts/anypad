@@ -216,7 +216,7 @@ impl Reader {
     /// Read a device just found, if it may be a controller. `open` runs on the thread that reads it.
     pub fn attach<D: Device + 'static>(&self, info: Info, open: impl FnOnce() -> io::Result<D> + Send + 'static) {
         let name = info.name();
-        log::debug!("gamepad: a device: {name}, {:04x}:{:04x}, usage {:02x}:{:02x}", info.id.0, info.id.1, info.usage.0, info.usage.1);
+        log::debug!("gamepad: a device: {name}, {:04x}:{:04x}, usages {:02x?}", info.id.0, info.id.1, info.usages);
         if !info.for_games() || devices::ignored(System::HERE, &self.steam, info.id, info.version, &name) {
             return;
         }
@@ -227,6 +227,10 @@ impl Reader {
         let (key, sent, wanted) = (self.devices.fetch_add(1, Ordering::Relaxed), self.sent.clone(), self.wanted.clone());
         let thread = std::thread::Builder::new().name("anypad controller".into()).spawn(move || {
             std::thread::sleep(SETTLES);
+            // (It may have been found, or have settled, after nobody wanted it.)
+            if wanted.strong_count() == 0 {
+                return;
+            }
             match open() {
                 Ok(device) => Controller { key, info, pad_type, device: Box::new(device), sent, wanted, found: false }.run(),
                 Err(why) => log::warn!("gamepad: opening {name}: {why}"),
@@ -415,6 +419,7 @@ mod tests {
     use super::bench::{Bench, Script};
     use super::*;
     use crate::Button;
+    use crate::platform::desktop::devices::UsbId;
     use crate::platform::desktop::ids::*;
 
     #[test]
@@ -429,30 +434,47 @@ mod tests {
         assert!(bench.pad.is_none() && !bench.runs());
     }
 
+    /// A controller that says nothing.
+    struct Silent;
+    impl Device for Silent {
+        fn read(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
+            std::thread::sleep(wait);
+            Ok(None)
+        }
+        fn write(&mut self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn feature(&mut self, _: u8, _: usize) -> io::Result<Vec<u8>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn set_feature(&mut self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn command(&mut self, _: &[u8]) -> io::Result<Vec<u8>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    const STADIA: UsbId = (VENDOR_GOOGLE, PRODUCT_GOOGLE_STADIA_CONTROLLER);
+
+    /// A device may be found after nobody wants any more. It isn't opened, which would start it.
+    #[test]
+    fn nothing_is_opened_that_is_not_wanted() {
+        let (reader, _, wanting) = Reader::new(Steam::default());
+        let (opens, opened) = channel();
+        drop(wanting);
+        reader.attach(Info { id: STADIA, ..Info::default() }, move || {
+            let _ = opens.send(());
+            Ok(Silent)
+        });
+        assert!(opened.recv().is_err());
+    }
+
     /// A thread ends soon after nobody wants it, though its controller stays and says nothing.
     #[test]
     fn a_thread_ends_when_it_is_not_wanted() {
-        struct Silent;
-        impl Device for Silent {
-            fn read(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
-                std::thread::sleep(wait);
-                Ok(None)
-            }
-            fn write(&mut self, _: &[u8]) -> io::Result<()> {
-                Ok(())
-            }
-            fn feature(&mut self, _: u8, _: usize) -> io::Result<Vec<u8>> {
-                Err(io::ErrorKind::Unsupported.into())
-            }
-            fn set_feature(&mut self, _: &[u8]) -> io::Result<()> {
-                Ok(())
-            }
-            fn command(&mut self, _: &[u8]) -> io::Result<Vec<u8>> {
-                Err(io::ErrorKind::Unsupported.into())
-            }
-        }
         let (reader, sent, wanting) = Reader::new(Steam::default());
-        reader.attach(Info { id: (VENDOR_GOOGLE, PRODUCT_GOOGLE_STADIA_CONTROLLER), ..Info::default() }, || Ok(Silent));
+        reader.attach(Info { id: STADIA, ..Info::default() }, || Ok(Silent));
         assert!(matches!(sent.recv().unwrap().news, News::Found { .. }));
         drop((reader, wanting));
         assert!(sent.iter().last().is_some_and(|last| last.news == News::Gone), "its end of the channel is closed");

@@ -27,6 +27,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-game-controller",
  "objc2-io-kit",
+ "rustix",
  "wasm-bindgen",
  "web-sys",
 ]
