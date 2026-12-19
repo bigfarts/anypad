@@ -172,9 +172,10 @@ impl Driver for DualShock4 {
     fn report(&mut self, report: &[u8]) -> Option<Change> {
         let state = match report {
             [0x01, state @ ..] if state.len() == 9 => state,
-            // (A bit is set while Sony's dongle has no controller on.)
-            [0x01, state @ ..] if state.len() >= 63 && state[30] & 0x04 == 0 => {
-                if self.clock.as_mut().is_some_and(|clock| !clock.runs(&state[9..11])) {
+            [0x01, state @ ..] if state.len() >= 63 => {
+                let stopped = self.clock.as_mut().is_some_and(|clock| !clock.runs(&state[9..11]));
+                // (A bit is set while Sony's dongle has no controller on.)
+                if stopped || state[30] & 0x04 != 0 {
                     return None;
                 }
                 state
@@ -263,7 +264,7 @@ impl DualSense {
             pad.set(Button::LeftPaddle1, third & 0x40 != 0);
             pad.set(Button::RightPaddle1, third & 0x80 != 0);
         }
-        if let Some(parts) = bytes(state, 40) {
+        if let Some(parts) = bytes(state, 39) {
             self.guitar.add(&mut pad, parts);
         }
         Some(pad)
@@ -386,7 +387,7 @@ mod tests {
     fn only_an_edge_has_paddles() {
         let mut said = report(64, 1, 7, &[(9, 0xf0)]);
         said[0] = 1;
-        let mut held = |id| buttons(&pad(open(&DUALSENSE, id, PadType::Ps5, false, &mut Scripted::default()).unwrap().driver.report(&said)));
+        let held = |id| buttons(&pad(open(&DUALSENSE, id, PadType::Ps5, false, &mut Scripted::default()).unwrap().driver.report(&said)));
         assert_eq!(held(DS5), []);
         let paddles = [Button::RightPaddle1, Button::LeftPaddle1, Button::RightPaddle2, Button::LeftPaddle2];
         assert_eq!(held((VENDOR_SONY, PRODUCT_SONY_DS5_EDGE)), paddles);
@@ -439,7 +440,7 @@ mod tests {
         let mut device = Scripted { features: [(3, answer)].into(), ..Scripted::default() };
         assert!(open(&DUALSHOCK_4, id, PadType::Standard, false, &mut device).is_none());
         let mut opened = open(&DUALSENSE, id, PadType::Standard, false, &mut device).unwrap();
-        let mut said = report(64, 1, 7, &[(40, 1), (41, 255), (42, 0xff)]);
+        let mut said = report(64, 1, 7, &[(39, 1), (40, 255), (41, 0xff)]);
         said[0] = 1;
         let pad = pad(opened.driver.report(&said));
         assert_eq!(buttons(&pad), [Button::RightShoulder]);

@@ -3,6 +3,8 @@
 //! Every controller has a thread, which opens it, sets it up and reads its reports till it is gone. So a driver can
 //! wait for its controller and nobody waits for the driver: [`super::Gamepads`] is sent what changed.
 
+#[cfg(test)]
+mod against_sdl;
 mod playstation;
 
 use super::devices::{self, PadType, System, UsbId};
