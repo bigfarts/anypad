@@ -131,13 +131,14 @@ impl<K: Eq + Clone> Pads<K> {
         let id = Id(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
         let player = info.player.or_else(|| self.free_player());
-        self.known.push((key.clone(), Gamepad { id, player: None, info, pad: Pad::default() }));
+        self.known.push((key.clone(), Gamepad { id, player: None, info, pad: Pad::default(), asked: Vec::new() }));
         self.set_player(id, player);
         self.queue.push(Event { pad: id, kind: EventKind::Connected });
         id
     }
 
     /// The pad `key` is gone: `Disconnected`, if it was known.
+    #[cfg_attr(not(phone), allow(dead_code))]
     pub fn disconnect(&mut self, key: &K) {
         self.retain(|known| known != key);
     }
@@ -148,12 +149,17 @@ impl<K: Eq + Clone> Pads<K> {
         self.queue.extend(gone.map(|(_, known)| Event { pad: known.id, kind: EventKind::Disconnected }));
     }
 
+    #[cfg_attr(not(desktop), allow(dead_code))]
     pub fn has(&self, key: &K) -> bool {
         self.known.iter().any(|(known, _)| known == key)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Gamepad> {
         self.known.iter().map(|(_, known)| known)
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Gamepad> {
+        self.known.iter_mut().map(|(_, known)| known)
     }
 
     /// The keys there are.

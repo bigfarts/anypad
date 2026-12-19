@@ -65,6 +65,10 @@ impl Backend for Gamepads {
         self.pads.iter()
     }
 
+    fn gamepads_mut(&mut self) -> impl Iterator<Item = &mut Gamepad> {
+        self.pads.iter_mut()
+    }
+
     fn ask(&mut self, pad: Id, what: Ask) {
         if let Ask::Player(player) = what {
             self.pads.set_player(pad, player);

@@ -4,19 +4,23 @@ Gamepads in pure Rust, with one API on Windows, macOS, Linux, iOS, Android and i
 
 ```rust
 use anypad::{EventKind, Gamepads};
+use std::time::Duration;
 
 let mut gamepads = Gamepads::new()?;
 loop {
     for event in gamepads.poll() {
         if let EventKind::Pressed(button) = event.kind {
             println!("{button:?} on {:?}", event.pad);
+            if let Some(gamepad) = gamepads.get_mut(event.pad) {
+                gamepad.rumble(1.0, 0.5, Duration::from_millis(300));
+            }
         }
     }
     // ... and the rest of the frame.
 }
 ```
 
-`cargo run --example watch` prints what the gamepads attached do.
+`cargo run --example watch` prints what the gamepads attached do. The south button shakes one.
 
 Buttons are named by where they are, not by what is printed on them: `Button::South` is an Xbox controller's A, a
 PlayStation's cross and a Switch's B. There are no callbacks and no global state, and nothing to link but the system's own
@@ -46,22 +50,41 @@ The desktops share one driver for each kind of controller that says more over HI
 Any other joystick is a gamepad if one of the mappings SDL has for that system is for it (about 800 in all), or if the
 system says which button is which.
 
-A controller with lights for it shows which player's it is.
+A gamepad also says what it is, how full its battery is, where fingers are on its touchpads, and how it is moved. It can
+rumble, show a color and which player's it is, and be sent reports of its own kind. `Info` says which of these it has:
+
+| | rumble | triggers' rumble | light | sensors | touchpads | battery |
+| --- | --- | --- | --- | --- | --- | --- |
+| HID drivers (Windows, macOS, Linux) | yes | yes | yes | yes | yes | yes |
+| XInput | yes | | | | | yes |
+| DirectInput, IOKit | yes | | | | | |
+| evdev | yes | | | yes | | |
+| GameController (macOS, iOS) | yes | yes | yes | yes | yes | yes |
+| Android, from 12 on | yes | | yes | yes | | |
+| browsers | yes | yes | | | | |
 
 ### What it doesn't do
 
-- Rumble, motion sensors, touchpads' touches, batteries, names and lights of one's own choice are not in the API.
-- Joysticks that no mapping makes a gamepad are left out.
-- Mappings of the program's own can't be added.
+It isn't all of SDL's yet:
+
+- Steam's own gamepads are named as Steam's. SDL says what controller is behind each.
+- Mappings of the program's own can't be added. Those Steam hands a game (`SDL_GAMECONTROLLERCONFIG`) are taken for
+  joysticks, and not for controllers with a driver here.
+- What SDL only does if it is told to by a hint isn't there.
+
+Joysticks that no mapping makes a gamepad are left out.
+
+It has been compared with SDL on made-up controllers, and hardly tried with real ones.
 
 ### What each system needs
 
-- **macOS**: the controllers only the system can read, such as some of Xbox's over USB, are there while the main thread
+- **macOS** 11 or later. The controllers only the system can read, such as some of Xbox's over USB, are there while the main thread
   runs its run loop. A program with a window does that anyway.
 - **Linux**: the user must be allowed to read `/dev/hidraw*` and `/dev/bus/usb`, for which most distributions have a package
   with Steam's udev rules. A controller this may not open is read through evdev.
-- **iOS**: make and poll `Gamepads` on the main thread.
-- **Android**: the activity hands its events to `Gamepads.take`, which `Gamepads.kt` explains.
+- **iOS** 14 or later. Make and poll `Gamepads` on the main thread.
+- **Android**: the activity hands its events to `Gamepads.take`, which `Gamepads.kt` explains. An app that R8 shortens the
+  names of needs `-keep class anypad.Gamepads { *; }`, and one that rumbles `android.permission.VIBRATE`.
 
 ## How it is laid out
 
@@ -80,9 +103,10 @@ tools/import-sdl.py <an SDL source folder>
 ## Tests
 
 `cargo test` needs nothing else. The drivers and each system's own part are also compared with SDL itself: the programs in
-`tools/against-sdl` have SDL read the same made-up controllers, and the tests compare every state, and what lights each is
-sent. Those for browsers and Android run SDL's own JavaScript and Java with stand-ins for the browser and for Android. `build.sh` and `build-systems.sh` there say how to run them, and `tools/in-linux.sh` and `tools/in-wine.sh` run the
-tests for Linux and Windows on another system.
+`tools/against-sdl` have SDL read the same made-up controllers, and the tests compare every state, what each gamepad is said
+to be, and what its controller is sent. Those for browsers and Android run SDL's own JavaScript and Java with stand-ins for
+the browser and for Android. `build.sh` and `build-systems.sh` there say how to run them, and `tools/in-linux.sh` and
+`tools/in-wine.sh` run the tests for Linux and Windows on another system.
 
 The main differences from SDL, all on purpose:
 

@@ -116,7 +116,7 @@ impl Reading {
             // SAFETY: as above.
             let (x, y) = unsafe { (finger.xAxis().value(), finger.yAxis().value()) };
             // (One that is in the very middle isn't there.)
-            pad.touch(0, number, ((x, y) != (0.0, 0.0)).then(|| Finger { x: (1.0 + x) / 2.0, y: (1.0 - y) / 2.0, pressure: 1.0 }));
+            pad.touch(0, number, ((x, y) != (0.0, 0.0)).then_some(Finger { x: (1.0 + x) / 2.0, y: (1.0 - y) / 2.0, pressure: 1.0 }));
         }
         // SAFETY: as above.
         if let Some((power, full)) = unsafe { self.controller.battery().map(|battery| (battery.batteryState(), battery.batteryLevel())) } {

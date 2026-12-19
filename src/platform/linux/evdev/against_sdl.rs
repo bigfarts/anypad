@@ -431,7 +431,8 @@ fn sensors() {
         moves(&mut dice);
         // (What is on its way is told by then.)
         std::thread::sleep(Duration::from_millis(50));
-        (oracle.ask(""), gamepads.felt());
+        oracle.ask("");
+        gamepads.felt();
         for round in 0..301 {
             if round == 300 {
                 oracle.ask("s0");

@@ -134,7 +134,7 @@ fn held(pad: &mut Pad, places: [u8; 4], [first, second, third]: [u8; 3], trigger
 
 /// The fingers on a touchpad so many numbers high.
 fn touch(pad: &mut Pad, state: &[u8], height: f32) {
-    for (finger, touch) in state.chunks_exact(4).take(2).enumerate() {
+    for (finger, touch) in state.as_chunks::<4>().0.iter().take(2).enumerate() {
         let [x, y] = [u16::from_le_bytes([touch[1], touch[2] & 0x0f]), u16::from_le_bytes([touch[2], touch[3]]) >> 4];
         let at = Finger { x: f32::from(x) / 1920.0, y: f32::from(y) / height, pressure: 1.0 };
         pad.touch(0, finger, (touch[0] & 0x80 == 0).then_some(at));

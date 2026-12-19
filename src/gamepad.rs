@@ -11,12 +11,14 @@ pub use crate::devices::PadType;
 pub use crate::mapping::guid::Guid;
 
 /// A gamepad that is attached, as of the last [`Gamepads::poll`](crate::Gamepads::poll).
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Gamepad {
     pub(crate) id: Id,
     pub(crate) player: Option<u8>,
     pub(crate) info: Info,
     pub(crate) pad: Pad,
+    /// What it was asked to do since the last poll.
+    pub(crate) asked: Vec<Ask>,
 }
 
 impl Gamepad {
@@ -30,7 +32,7 @@ impl Gamepad {
     }
 
     /// Which player's it is, from 0: the one its system or its adapter had it for when it came, or else the lowest number
-    /// that was free, unless [`Gamepads::set_player`](crate::Gamepads::set_player) said otherwise.
+    /// that was free, unless [`Gamepad::set_player`] said otherwise.
     pub fn player(&self) -> Option<u8> {
         self.player
     }
@@ -60,6 +62,50 @@ impl Gamepad {
     }
 }
 
+/// What it can be asked to do. The next [`Gamepads::poll`](crate::Gamepads::poll) does it, and leaves what it can't do.
+impl Gamepad {
+    /// Shake it for so long, or till it is asked again: `low` is how strong the deep rumble is and `high` how strong the
+    /// fine one is, each from 0 to 1. ([`Info::rumble`] says whether it can.)
+    ///
+    /// The game has to go on polling: on a phone and in a browser that is what ends it.
+    pub fn rumble(&mut self, low: f32, high: f32, length: Duration) {
+        self.asked.push(Ask::Rumble([low, high].map(strength), length));
+    }
+
+    /// The same for the motors in its triggers ([`Info::trigger_rumble`]).
+    pub fn rumble_triggers(&mut self, left: f32, right: f32, length: Duration) {
+        self.asked.push(Ask::RumbleTriggers([left, right].map(strength), length));
+    }
+
+    /// Give its light a color: red, green and blue ([`Info::light`]). One that isn't given one may show whose it is with
+    /// it.
+    pub fn set_light(&mut self, color: [u8; 3]) {
+        self.asked.push(Ask::Light(color));
+    }
+
+    /// Say which player's it is, from 0, or that it is nobody's. Another gamepad that was this player's has the lowest
+    /// number that is free then. One with lights for it shows it ([`Info::player_light`]).
+    pub fn set_player(&mut self, player: Option<u8>) {
+        self.asked.push(Ask::Player(player));
+    }
+
+    /// Have its sensors say what they feel ([`EventKind::Sensed`](crate::EventKind::Sensed)), or stop them. They don't
+    /// at first, as that takes some of its battery and of everyone's time.
+    pub fn set_sensors(&mut self, on: bool) {
+        self.asked.push(Ask::Sensors(on));
+    }
+
+    /// Send it a report of its own kind, as SDL's `SDL_SendGamepadEffect` takes it: for a DualSense, the state of all its
+    /// effects, its triggers' too.
+    pub fn send(&mut self, effect: &[u8]) {
+        self.asked.push(Ask::Send(effect.to_vec()));
+    }
+}
+
+fn strength(of: f32) -> u16 {
+    (of.clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
 /// What a gamepad is, and what it has.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -75,18 +121,18 @@ pub struct Info {
     /// The number that only it has.
     pub serial: Option<String>,
     pub connection: Connection,
-    /// The id by which [`Gamepads::with_mappings`](crate::Gamepads::with_mappings) knows it, which SDL has for it too.
+    /// The id that SDL has for it too, by which mappings are for it.
     pub guid: Guid,
     pub buttons: Vec<Button>,
     pub axes: Vec<Axis>,
     /// How many fingers each of its touchpads can tell apart.
     pub touchpads: Vec<u8>,
     pub sensors: Vec<SensorInfo>,
-    /// Whether [`Gamepads::rumble`](crate::Gamepads::rumble) shakes it.
+    /// Whether [`Gamepad::rumble`] shakes it.
     pub rumble: bool,
-    /// Whether [`Gamepads::rumble_triggers`](crate::Gamepads::rumble_triggers) shakes its triggers.
+    /// Whether [`Gamepad::rumble_triggers`] shakes its triggers.
     pub trigger_rumble: bool,
-    /// The light that [`Gamepads::set_light`](crate::Gamepads::set_light) sets.
+    /// The light that [`Gamepad::set_light`] sets.
     pub light: Light,
     /// Whether it shows which player's it is.
     pub player_light: bool,

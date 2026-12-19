@@ -98,6 +98,7 @@ fn gamepads() {
         }
 
         reading.read(&held);
+        #[allow(clippy::needless_range_loop)]
         for step in 0..22 {
             for axis in 0..axes {
                 held.axes[axis] = match step {

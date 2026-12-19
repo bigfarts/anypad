@@ -67,12 +67,14 @@ impl Mapping {
         Mapping { name: Some(Cow::Borrowed(name)), id: Guid::hex(id), crc: None, pad_type: None, labels: None, binds: Cow::Borrowed(binds) }
     }
 
-    /// One for devices that each have a name of their own.
+    /// One for devices that each have a name of their own. (Not every system has one.)
+    #[allow(dead_code)]
     pub const fn nameless(id: u128, binds: &'static [(Output, Input)]) -> Mapping {
         Mapping { name: None, id: Guid::hex(id), crc: None, pad_type: None, labels: None, binds: Cow::Borrowed(binds) }
     }
 
-    /// One made for a device.
+    /// One made for a device. (Windows has none without a mapping.)
+    #[allow(dead_code)]
     pub fn made(id: Guid, binds: Vec<(Output, Input)>) -> Mapping {
         Mapping { name: None, id, crc: None, pad_type: None, labels: None, binds: Cow::Owned(binds) }
     }

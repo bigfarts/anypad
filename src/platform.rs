@@ -12,6 +12,8 @@ pub(crate) trait Backend {
     /// Those that are attached.
     fn gamepads(&self) -> impl Iterator<Item = &Gamepad>;
 
+    fn gamepads_mut(&mut self) -> impl Iterator<Item = &mut Gamepad>;
+
     /// Have one do something, if it can.
     fn ask(&mut self, pad: Id, what: Ask);
 }

@@ -543,7 +543,11 @@ impl State {
     /// Take what a packet says, if it is one that says this.
     fn take(&mut self, packet: &[u8]) -> Option<()> {
         let pair = |at: usize| Some([bytes(packet, at)?, bytes(packet, at + 2)?].map(|place| f32::from(i16::from_le_bytes(place))));
-        let mut feels = |from: usize, at: usize| Some(self.felt[from..from + 3].copy_from_slice(&[number(packet.get(at..at + 6)?, 0), number(packet, at + 2), number(packet, at + 4)]));
+        let mut feels = |from: usize, at: usize| {
+            let felt = packet.get(at..at + 6)?;
+            self.felt[from..from + 3].copy_from_slice(&[0, 2, 4].map(|at| number(felt, at)));
+            Some(())
+        };
         if let [0x01, 0x00, kind, ..] = packet {
             // (The second kind has at most one of the two.)
             match kind {

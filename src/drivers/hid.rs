@@ -24,7 +24,9 @@ mod zuiki;
 
 #[cfg(all(test, target_os = "linux"))]
 pub use controller::bench::answer;
-pub use controller::{Device, LONGEST};
+pub use controller::Device;
+#[cfg(not(windows))]
+pub use controller::LONGEST;
 #[cfg(not(target_os = "linux"))]
 pub use controller::Otherwise;
 #[cfg(target_os = "linux")]
