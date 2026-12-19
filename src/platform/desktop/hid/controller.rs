@@ -98,6 +98,10 @@ impl Controller {
         self.hear(wait, |_| None::<()>).map(drop)
     }
 
+    pub fn now(&self) -> Instant {
+        self.device.now()
+    }
+
     /// Send an output report, whose first byte is its number, or 0 if the device doesn't number them.
     pub fn write(&mut self, report: &[u8]) -> io::Result<()> {
         self.device.write(report)

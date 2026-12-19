@@ -4,9 +4,11 @@
 #[cfg(test)]
 mod against_sdl;
 mod controller;
+mod flydigi;
 mod plain;
 mod playstation;
 mod playstation3;
+mod sinput;
 mod switch;
 mod xbox360;
 mod xbox_one;
@@ -22,7 +24,7 @@ use controller::{Controller, Gone};
 use std::time::Duration;
 
 /// Every kind of controller with a driver, in the order they are asked.
-const DRIVERS: [&Kind; 14] = [
+const DRIVERS: [&Kind; 16] = [
     &plain::LUNA,
     &plain::SHIELD,
     &playstation3::DUALSHOCK_3,
@@ -36,6 +38,8 @@ const DRIVERS: [&Kind; 14] = [
     &xbox360::WIRELESS,
     &xbox_one::BLUETOOTH,
     &plain::EIGHT_BIT_DO,
+    &flydigi::FLYDIGI,
+    &sinput::SINPUT,
     &plain::ZUIKI,
 ];
 

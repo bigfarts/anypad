@@ -106,7 +106,7 @@ pub(super) fn run(
 }
 
 /// Where a stick is that rests on one number, which isn't quite the middle.
-fn resting(at: u8, rest: u8) -> f32 {
+pub(super) fn resting(at: u8, rest: u8) -> f32 {
     if at == rest { 0.0 } else { stick(at) }
 }
 

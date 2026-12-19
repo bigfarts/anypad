@@ -261,6 +261,62 @@ fn xbox_one() -> Vec<Case> {
     ]
 }
 
+fn flydigi() -> Vec<Case> {
+    const FIRST: UsbId = (VENDOR_FLYDIGI_V1, PRODUCT_FLYDIGI_V1_GAMEPAD);
+    let first = |what, model: u8| {
+        let mut case = Case::new(what, FIRST, false, |dice| anyhow(dice, 32, &[0x04, 0xfe])).interface(2);
+        let mut answer = vec![0; 32];
+        (answer[3], answer[15]) = (model, 0xec);
+        case.script.answers.push(("05ec".into(), answer));
+        case
+    };
+    // Its own reports, and now and then one that it may be read, or not, or that this has changed.
+    let second: Report = |dice| match dice.roll() % 32 {
+        0 => anyhow(dice, 32, &[3, 0x5a, 0xa5, 0x10, 0, 0, 0, 0, 0, 0, 0]),
+        1 => anyhow(dice, 32, &[3, 0x5a, 0xa5, 0x1c, 0, 0, 0, 0]),
+        2..=4 => anyhow(dice, 32, &[3, 0x5a, 0xa5, 0x11]),
+        _ => anyhow(dice, 32, &[3, 0x5a, 0xa5, 0xef]),
+    };
+    let takes = |what, product, number: &str, model: u8| {
+        let mut case = Case::new(what, (VENDOR_FLYDIGI_V2, product), false, second);
+        let answers: [(&str, &[(usize, u8)]); 3] = [("01", &[(5, model), (15, 0x72)]), ("10", &[(9, 1)]), ("1c", &[(5, 1)])];
+        for (command, set) in answers {
+            let mut answer = vec![0; 32];
+            answer[..3].copy_from_slice(&[0x5a, 0xa5, u8::from_str_radix(command, 16).unwrap()]);
+            set.iter().for_each(|(at, byte)| answer[*at] = *byte);
+            case.script.answers.push((format!("{number}5aa5{command}"), answer));
+        }
+        case
+    };
+    vec![
+        first("Flydigi Apex 4", 84),
+        first("Flydigi Vader 4 Pro", 85),
+        first("Flydigi Vader 3, by its name", 1).named("VADER3"),
+        takes("Flydigi Apex 5", PRODUCT_FLYDIGI_V2_APEX, "03", 128),
+        takes("Flydigi Vader 5 Pro", PRODUCT_FLYDIGI_V2_VADER, "00", 130),
+    ]
+}
+
+fn sinput() -> Vec<Case> {
+    // By what it says it has: its sticks and triggers, and its buttons.
+    let case = |what, product, has: u8, buttons: [u8; 4]| {
+        let mut answer = vec![0; 64];
+        (answer[0], answer[1], answer[4], answer[20]) = (2, 2, has, 1);
+        answer[14..18].copy_from_slice(&buttons);
+        let mut case = Case::new(what, (VENDOR_RASPBERRYPI, product), false, |dice| anyhow(dice, 64, &[1]));
+        case.script.answers.push(("0302".into(), answer));
+        case
+    };
+    vec![
+        case("SInput, GameCube", PRODUCT_HANDHELDLEGEND_GCULTIMATE, 0xf0, [0xff, 0x3f, 0x0f, 0]),
+        case("SInput, ProGCC", PRODUCT_HANDHELDLEGEND_PROGCC, 0x30, [0xff, 0xff, 0x0f, 0]),
+        case("SInput, all there is", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0xf0, [0xff, 0xff, 0xff, 0x0f]),
+        case("SInput, two touchpads", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0xd0, [0xff, 0x0d, 0xf4, 0x03]),
+        case("SInput, small", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0, [0xff, 0x38, 0x02, 0x05]),
+        case("SInput, right stick", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0x20, [0xff, 0x4c, 0x41, 0x01]),
+    ]
+}
+
 fn others() -> Vec<Case> {
     const SHIELD: [UsbId; 2] = [(VENDOR_NVIDIA, PRODUCT_NVIDIA_SHIELD_CONTROLLER_V103), (VENDOR_NVIDIA, PRODUCT_NVIDIA_SHIELD_CONTROLLER_V104)];
     let whole_8bitdo: Report = |dice| around::<1>(dice, 34, &[4]);
@@ -364,7 +420,7 @@ fn holds(bench: &Bench, upright: bool) -> Option<(Vec<Button>, [i32; 6])> {
 fn against_sdl() {
     let program = std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program tools/against-sdl/build.sh made");
     let mut failed = false;
-    for case in [playstation(), playstation_3(), switch(), xbox_one(), others()].into_iter().flatten() {
+    for case in [playstation(), playstation_3(), switch(), xbox_one(), flydigi(), sinput(), others()].into_iter().flatten() {
         let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
         let first = [(case.report)(&mut dice)];
         let mut oracle = Oracle::new(&program, &case, &first);
