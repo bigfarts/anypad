@@ -144,7 +144,7 @@ impl Half {
 }
 
 /// The buttons and axes that are at work.
-fn used(pad: &Pad) -> (Vec<Button>, Vec<Axis>) {
+pub(super) fn used(pad: &Pad) -> (Vec<Button>, Vec<Axis>) {
     let buttons = BUTTONS.into_iter().filter(|button| pad.held(*button)).collect();
     (buttons, AXES.into_iter().filter(|axis| pad.axis(*axis) != 0.0).collect())
 }

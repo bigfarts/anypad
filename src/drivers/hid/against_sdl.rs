@@ -9,6 +9,7 @@ use super::*;
 use crate::gamepad::{Ask, Info};
 use crate::oracle::{Dice, Held, Oracle, State, near, state};
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -35,16 +36,18 @@ struct Case {
     again: Option<fn(&[u8]) -> bool>,
     /// What this says it is that SDL doesn't, by its place in SDL's words for a gamepad.
     knows: &'static [(usize, &'static str, &'static str)],
-    /// How long a report of a game's own may be, at most.
-    longest: usize,
+    /// How long a report of a game's own may be, or is.
+    lengths: RangeInclusive<usize>,
     /// How long it takes to be told whose it is, which SDL does before it comes.
     settles: Duration,
+    /// How many nanoseconds SDL's clock leaps ahead when that of the sensors has gone around.
+    leap: i128,
 }
 
 impl Case {
     fn new(what: &'static str, id: UsbId, bluetooth: bool, report: Report) -> Case {
         let info = Listed { id, bluetooth, version: 0x100, usages: vec![(1, 5)], product: "Controller".into(), ..Listed::default() };
-        Case { what, info, script: Script::default(), upright: false, triggers: 2, hello: None, talks: true, report, tidy: |_| {}, again: None, knows: &[], longest: 47, settles: Duration::ZERO }
+        Case { what, info, script: Script::default(), upright: false, triggers: 2, hello: None, talks: true, report, tidy: |_| {}, again: None, knows: &[], lengths: 1..=47, leap: i128::MAX, settles: Duration::ZERO }
     }
 
     fn named(mut self, name: &str) -> Case {
@@ -272,7 +275,7 @@ fn switch() -> Vec<Case> {
         case.tidy = |report| if matches!(report[0], 0x01 | 0x10) { report[1] = 0 };
         // (What the motors do, and that it is to send reports over USB.)
         case.again = Some(|report| report[0] == 0x10 || report.starts_with(&[0x80, 4]));
-        case.longest = if case.script.answers.is_empty() { 1 } else { 39 };
+        case.lengths = 1..=if case.script.answers.is_empty() { 1 } else { 39 };
         // (It is told five times, with no answer.)
         case.settles = Duration::from_millis(if case.info.id.1 == PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP { 2000 } else { 500 });
     }
@@ -537,42 +540,86 @@ fn valve() -> Vec<Case> {
         highs.into_iter().for_each(|high| report[high] &= 0x7f);
         report
     }
+    // (It says how long it is from one report to the next.)
     let mut attributes = [0; 65];
-    attributes[1] = 0x83;
+    attributes[1..13].copy_from_slice(&[0x83, 10, 4, 1, 2, 3, 4, 11, 0x88, 0x13, 0, 0]);
     let first: Report = |dice| anyhow(dice, 64, &[1, 0, 1, 60]);
-    let second: Report = |dice| {
-        let number = [0x42, 0x45, 0x47][dice.roll() as usize % 3];
-        small(anyhow(dice, 54, &[number]), [7, 9])
+    let second: Report = |dice| match dice.roll() % 16 {
+        0 => {
+            let mut battery = anyhow(dice, 15, &[0x43]);
+            (battery[1], battery[2]) = (battery[1] % 5, battery[2] % 101);
+            battery
+        }
+        kind => small(anyhow(dice, 54, &[if kind % 2 == 0 { 0x42 } else { 0x45 }]), [7, 9]),
     };
     let mut pieces = [0; 21];
-    pieces[..4].copy_from_slice(&[3, 3, 0xc0, 0x83]);
+    pieces[..10].copy_from_slice(&[3, 3, 0xc0, 0x83, 5, 11, 0x98, 0x3a, 0, 0]);
+    let firsts = |mut case: Case| {
+        case.lengths = 65..=65;
+        case
+    };
+    let seconds = |mut case: Case| {
+        // (The motors are told again and again.)
+        case.lengths = 64..=64;
+        case.again = Some(|report| report[0] == 0x80);
+        case
+    };
+    let mut deck = Case::new("Steam Deck", (VENDOR_VALVE, 0x1205), false, |dice| small(anyhow(dice, 64, &[1, 0, 9, 64]), [45, 47]));
+    // (It is told not to be a mouse every so often, which SDL counts by how often it looks.)
+    deck.tidy = |report| {
+        if matches!(report[..], [0, 0x81 | 0x87, ..]) {
+            report.clear();
+        }
+    };
+    let mut newer = Case::new("Steam Controller 2, newer", (VENDOR_VALVE, 0x1302), false, |dice| small(anyhow(dice, 54, &[0x47]), [7, 9]));
+    newer.leap = ((1 << 32) - (1 << 21)) * 1000;
+    let mut second_dongle = Case::new("Steam Controller 2's dongle", SECOND_DONGLE, false, |dice| match dice.roll() % 16 {
+        0 => vec![0x79, 1],
+        1 => vec![0x46, 2],
+        _ => small(anyhow(dice, 46, &[0x42]), [7, 9]),
+    })
+    .interface(2);
+    // (SDL doesn't tell a controller that has come within three seconds of the last not to be a mouse, and goes on shaking
+    // it if it shook the last. This does neither.)
+    second_dongle.tidy = |report| {
+        if report.starts_with(&[1, 0x87, 3, 9]) || report[0] == 0x80 {
+            report.clear();
+        }
+    };
     vec![
-        Case::new("Steam Controller", (VENDOR_VALVE, 0x1102), false, first).interface(2).has(&attributes),
-        Case::new("Steam Controller's dongle", DONGLE, false, |dice| match dice.roll() % 16 {
-            0 => vec![1, 0, 3, 1, 1],
-            1 => vec![1, 0, 3, 1, 2],
-            _ => anyhow(dice, 64, &[1, 0, 1, 60]),
-        })
-        .interface(1)
-        .has(&attributes)
-        // (SDL takes the first report only for whether there is a controller, and ours has its state too.)
-        .quiet(),
-        Case::new("Steam Controller, Bluetooth", (VENDOR_VALVE, 0x1106), true, |dice| {
-            let which = [0xc0, 0xc0, 0xc0, 0xc0, 0x80, 0xc1, 0x00, 0xc2][dice.roll() as usize % 8];
-            let mut report = anyhow(dice, 20, &[3, which]);
-            // (Only as much as fits in one.)
-            (report[2], report[3]) = (report[2] & 0xb0 | 4, report[3] & 0xfe);
-            report
-        })
-        .has(&pieces),
-        Case::new("Steam Deck", (VENDOR_VALVE, 0x1205), false, |dice| small(anyhow(dice, 64, &[1, 0, 9, 64]), [45, 47])),
-        Case::new("Steam Controller 2", (VENDOR_VALVE, 0x1302), false, second),
-        Case::new("Steam Controller 2's dongle", SECOND_DONGLE, false, |dice| match dice.roll() % 16 {
-            0 => vec![0x79, 1],
-            1 => vec![0x46, 2],
-            _ => small(anyhow(dice, 46, &[0x42]), [7, 9]),
-        })
-        .interface(2),
+        firsts(Case::new("Steam Controller", (VENDOR_VALVE, 0x1102), false, first).interface(2).has(&attributes)),
+        firsts(
+            Case::new("Steam Controller's dongle", DONGLE, false, |dice| match dice.roll() % 16 {
+                0 => vec![1, 0, 3, 1, 1],
+                1 => vec![1, 0, 3, 1, 2],
+                _ => anyhow(dice, 64, &[1, 0, 1, 60]),
+            })
+            .interface(1)
+            .has(&attributes)
+            // (SDL takes the first report only for whether there is a controller, and ours has its state too.)
+            .quiet(),
+        ),
+        firsts(
+            Case::new("Steam Controller, Bluetooth", (VENDOR_VALVE, 0x1106), true, |dice| {
+                let which = [0xc0, 0xc0, 0xc0, 0xc0, 0x80, 0xc1, 0x00, 0xc2][dice.roll() as usize % 8];
+                let mut report = anyhow(dice, 20, &[3, which]);
+                // (What it has fits in one, or in two if this is the first of them.)
+                let (has, mut room) = (dice.roll(), if which == 0x80 { 34 } else { 16 });
+                (report[2], report[3]) = (4, 0);
+                for (byte, bit, length) in [(2, 0x10, 3), (2, 0x20, 2), (2, 0x40, 3), (2, 0x80, 4), (3, 0x01, 4), (3, 0x02, 4), (3, 0x04, 6), (3, 0x08, 6)] {
+                    if has >> (byte * 8) & bit != 0 && length <= room {
+                        report[byte] |= bit as u8;
+                        room -= length;
+                    }
+                }
+                report
+            })
+            .has(&pieces),
+        ),
+        deck,
+        seconds(Case::new("Steam Controller 2", (VENDOR_VALVE, 0x1302), false, second)),
+        seconds(newer),
+        seconds(second_dongle),
     ]
 }
 
@@ -585,7 +632,7 @@ fn gamecube() -> Vec<Case> {
         places.iter_mut().for_each(|place| *place = (*place).clamp(40, 215));
     }
     fn adapters(dice: &mut Dice, there: u8, near_by: bool) -> Vec<u8> {
-        let first = *dice == Dice::NEW;
+        let first = dice.reports == 0;
         let mut report = anyhow(dice, 37, &[0x21, there]);
         if first || near_by {
             near(&mut report[4..10]);
@@ -594,7 +641,7 @@ fn gamecube() -> Vec<Case> {
         report
     }
     fn evoretros(dice: &mut Dice, length: usize) -> Vec<u8> {
-        let first = *dice == Dice::NEW;
+        let first = dice.reports == 0;
         let slot = 1 + (dice.roll() % 4 == 0) as u8;
         let mut report = if length == 10 { anyhow(dice, 10, &[slot]) } else { anyhow(dice, length, &[]) };
         if first {
@@ -633,20 +680,35 @@ fn switch_2() -> Vec<Case> {
     let owners = |at, numbers| (at, 0, [vec![0xb2, 0xa1], pack(numbers)].concat());
     let left = || makers(0x13080, [2000, 2100, 1500, 1400, 1300, 1600]);
     let right = || makers(0x130c0, [2100, 1900, 1200, 1450, 1500, 1350]);
-    let any: Report = |dice| anyhow(dice, 64, &[5]);
+    /// With what its clock says, which counts so many in the 4 ms between two reports.
+    fn ticking(dice: &Dice, mut report: Vec<u8>, every: u32) -> Vec<u8> {
+        report[0x2b..0x2f].copy_from_slice(&(70_000 + dice.reports * every).to_le_bytes());
+        report
+    }
+    let any: Report = |dice| {
+        let report = anyhow(dice, 64, &[5]);
+        ticking(dice, report, 4000)
+    };
+    let other: Report = |dice| {
+        let report = anyhow(dice, 64, &[5]);
+        ticking(dice, report, 2500)
+    };
     // (SDL doesn't have the rails' buttons of one in a pair, or the grip's of one alone.)
     let paired: Report = |dice| {
         let mut report = anyhow(dice, 64, &[5]);
         [5, 7].into_iter().for_each(|byte| report[byte] &= !0x30);
-        report
+        ticking(dice, report, 4000)
     };
     let alone: Report = |dice| {
         let mut report = anyhow(dice, 64, &[5]);
         report[8] = 0;
-        report
+        ticking(dice, report, 4000)
     };
-    vec![
-        remembers(Case::new("Switch 2 Pro", PRO, false, any), &[left(), right()]),
+    let turns = || (0x13040, 4, [0.25f32, -0.5, 1.0].iter().flat_map(|turns| turns.to_le_bytes()).collect());
+    let serial = || (0x13000, 2, b"HEW10012345678".to_vec());
+    let cases = [
+        remembers(Case::new("Switch 2 Pro", PRO, false, any), &[left(), right(), turns(), serial()]),
+        remembers(Case::new("Switch 2 Pro, another clock", PRO, false, other), &[left(), right(), turns()]),
         remembers(Case::new("Switch 2 Pro, set by its owner", PRO, false, any), &[left(), right(), owners(0x1f_c080, [2048, 2047, 1700, 1650, 1600, 1550])]),
         remembers(Case::new("Switch 2 Pro, forgetful", PRO, false, any), &[(0x13140, 0, vec![0])]),
         remembers(Case::new("Switch 2's GameCube", GAMECUBE, false, any), &[left(), right(), (0x13140, 0, vec![30, 36])]),
@@ -654,7 +716,9 @@ fn switch_2() -> Vec<Case> {
         remembers(Case::new("Joy-Con 2, right", RIGHT, false, alone), &[left()]),
         remembers(Case::new("Joy-Con 2, left, upright", LEFT, false, paired), &[left()]).upright(),
         remembers(Case::new("Joy-Con 2, right, upright", RIGHT, false, paired), &[left()]).upright(),
-    ]
+    ];
+    // (SDL leaves out what one says before a game has opened it, which counts for how its clock goes.)
+    cases.map(Case::quiet).into()
 }
 
 fn others() -> Vec<Case> {
@@ -747,6 +811,11 @@ fn holds(bench: &mut Bench, upright: bool) -> State {
     let mut pad = bench.pad?;
     if let (Some((_, Some(half))), false) = (&bench.found, upright) {
         pad = half.sideways(&pad);
+    }
+    // (SDL has what a Switch 2's sensors feel as if it were held on its side even when it isn't.)
+    if let Some((_, Some(half))) = &bench.found
+        && (!upright || matches!(bench.info.product, PRODUCT_NINTENDO_SWITCH2_JOYCON_LEFT | PRODUCT_NINTENDO_SWITCH2_JOYCON_RIGHT))
+    {
         felt.iter_mut().for_each(|sensed| *sensed = half.felt_sideways(*sensed));
     }
     Some(Held { felt, ..state(&pad) })
@@ -756,8 +825,8 @@ fn holds(bench: &mut Bench, upright: bool) -> State {
 const APART: Duration = Duration::from_millis(150);
 
 /// Something to ask of a gamepad, as SDL is asked and as ours is. `player` is whose it is, and isn't asked again. A report
-/// of a game's own is so long at most.
-fn asks(dice: &mut Dice, player: &mut Option<u8>, longest: usize) -> (String, Ask) {
+/// of a game's own is so long.
+fn asks(dice: &mut Dice, player: &mut Option<u8>, lengths: &RangeInclusive<usize>) -> (String, Ask) {
     let [a, b, c, ..] = std::array::from_fn::<_, 3, _>(|_| dice.roll() as u16);
     // (SDL doesn't ask again for one that has no end, which a controller may end by itself. This does. None ends just
     // as a step does.)
@@ -782,7 +851,7 @@ fn asks(dice: &mut Dice, player: &mut Option<u8>, longest: usize) -> (String, As
             (format!("s{}", u8::from(on)), Ask::Sensors(on))
         }
         _ => {
-            let length = 1 + dice.below(longest);
+            let length = lengths.start() + dice.below(1 + lengths.end() - lengths.start());
             let report = dice.bytes(length);
             (format!("e{}", hex(&report)), Ask::Send(report))
         }
@@ -814,6 +883,9 @@ impl Sent {
         });
         let tidied = |last: &mut BTreeMap<u8, Vec<u8>>, (kind, mut report): (char, Vec<u8>)| {
             tidy(&mut report);
+            if report.is_empty() {
+                return None;
+            }
             let is_again = again.is_some_and(|again| again(&report)) && last.insert(report[0], report.clone()).as_ref() == Some(&report);
             (!is_again).then(|| (0, format!("{kind}{}", hex(&report))))
         };
@@ -839,8 +911,9 @@ impl Sent {
 fn compare(program: &str, case: Case) -> (String, bool) {
     let mut dice = Dice::NEW;
     let first: Vec<_> = case.hello.clone().into_iter().chain(case.talks.then(|| (case.report)(&mut dice))).collect();
+    dice.reports = case.talks.into();
     let mut oracle = sdl(program, &case, &first);
-    let Case { what, info, script, upright, triggers, report, tidy, again, knows, longest, settles, .. } = case;
+    let Case { what, info, script, upright, triggers, report, tidy, again, knows, lengths, settles, leap, .. } = case;
     let mut bench = Bench::new(info, script, &first);
     if bench.found.is_none() {
         return (format!("{what}: no driver"), false);
@@ -878,7 +951,7 @@ fn compare(program: &str, case: Case) -> (String, bool) {
             sdl = Some(oracle.answer());
             step = "at first".into();
         } else if age > 12 && dice.roll() % 4 == 0 {
-            let (line, ask) = asks(&mut dice, &mut player, longest);
+            let (line, ask) = asks(&mut dice, &mut player, &lengths);
             if let Ask::Sensors(_) = ask {
                 clocks.clear();
             }
@@ -896,7 +969,8 @@ fn compare(program: &str, case: Case) -> (String, bool) {
             (0..3).for_each(|_| sdl = Some(oracle.ask("w250")));
             step += "quiet";
         }
-        let says = if sdl.is_none() { Some(report(&mut dice)) } else { None };
+        let says = sdl.is_none().then(|| report(&mut dice));
+        dice.reports += u32::from(says.is_some());
         if let Some(says) = &says {
             sdl = Some(oracle.ask(&format!("r{}", hex(says))));
             step += &hex(says);
@@ -933,14 +1007,15 @@ fn compare(program: &str, case: Case) -> (String, bool) {
                     if !still {
                         *start = Some(i32::MAX);
                     }
-                    (*sdl, *ours) == (16383, 0) || sdl.abs_diff(*ours) <= if still { 32767 / 80 + near } else { near }
+                    // (The lowest number there is, the other way around, is one too many for SDL, and stays what it is.)
+                    matches!((*sdl, *ours), (16383, 0) | (-32768, 32767)) || sdl.abs_diff(*ours) <= if still { 32767 / 80 + near } else { near }
                 });
                 felts += held.felt.len();
                 let felt = held.felt.len() == our_held.felt.len()
                     && held.felt.iter().zip(&our_held.felt).enumerate().all(|(nth, (sdl, ours))| {
                         let [theirs, at] = [sdl.at, ours.at].map(|at| at.as_nanos() as i128);
                         let apart = *clocks.entry(nth).or_insert(theirs - at);
-                        sdl.sensor == ours.sensor && near(sdl.felt, ours.felt) && (theirs - at - apart).abs() <= 2000
+                        sdl.sensor == ours.sensor && near(sdl.felt, ours.felt) && (theirs - at - apart + 2000).rem_euclid(leap) <= 4000
                     });
                 held.buttons == our_held.buttons && axes && felt && held.same_besides(our_held)
             }

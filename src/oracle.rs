@@ -46,17 +46,20 @@ const BUTTONS: [Button; 26] = [
 ];
 
 /// Numbers that are the same every time (xorshift).
-#[derive(PartialEq)]
-pub struct Dice(u64);
+pub struct Dice {
+    state: u64,
+    /// How many reports were made with them.
+    pub reports: u32,
+}
 
 impl Dice {
-    pub const NEW: Dice = Dice(0x9e37_79b9_7f4a_7c15);
+    pub const NEW: Dice = Dice { state: 0x9e37_79b9_7f4a_7c15, reports: 0 };
 
     pub fn roll(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 >> 8
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+        self.state >> 8
     }
 
     pub fn below(&mut self, end: usize) -> usize {
