@@ -96,6 +96,15 @@ int main(void)
             } else if ([fields[0] isEqual:@"about"]) {
                 about();
                 continue;
+            } else if ([fields[0] isEqual:@"i"]) {
+                print_about(pad);
+                continue;
+            } else if ([fields[0] isEqual:@"did"]) {
+                /* (The last it was asked for, and how many there were.) */
+                puts([[page evaluateScript:@"effects.length + ' ' + effects.at(-1)"] toString].UTF8String);
+                fflush(stdout);
+                continue;
+            } else if (ask(pad, line)) {
             } else {
                 now.connected = false;
                 disconnected(EMSCRIPTEN_EVENT_GAMEPADDISCONNECTED, &now, NULL);

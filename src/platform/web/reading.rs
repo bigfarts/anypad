@@ -4,7 +4,7 @@
 use super::mappings::STANDARD;
 use crate::devices::ids::*;
 use crate::devices::{self, UsbId};
-use crate::gamepad::Info;
+use crate::gamepad::{Ask, Info};
 use crate::mapping::guid::{self, Guid, bus};
 use crate::mapping::numbered::{LOW, Numbered};
 use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
@@ -33,7 +33,8 @@ pub struct Told {
     pub id: String,
     /// Whether the browser has put its buttons and axes in the places of the "standard gamepad".
     pub standard: bool,
-    /// Whether its triggers can rumble.
+    /// Whether it can be shaken, and its triggers too.
+    pub rumble: bool,
     pub trigger_rumble: bool,
 }
 
@@ -139,6 +140,18 @@ pub struct Reading {
     hat: Hat,
     /// Whether the triggers are buttons with a value, as in Chrome. Firefox has them as two more axes.
     triggers: bool,
+    /// Whether it can be shaken, and its triggers, and how it is.
+    shakes: [bool; 2],
+    effect: Effect,
+}
+
+/// How a gamepad shakes, by the names that the browser has for it: each number is from 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Effect {
+    pub strong: f64,
+    pub weak: f64,
+    pub left: f64,
+    pub right: f64,
 }
 
 impl Reading {
@@ -160,12 +173,25 @@ impl Reading {
         if std::ptr::eq(mapping, &STANDARD[0]) {
             info.name.clone_from(&about.name);
         }
-        (Reading { numbered: Numbered::new(mapping, counts, rests), hat, triggers }, info)
+        (info.rumble, info.trigger_rumble) = (told.rumble, told.trigger_rumble);
+        let shakes = [told.rumble, told.trigger_rumble];
+        (Reading { numbered: Numbered::new(mapping, counts, rests), hat, triggers, shakes, effect: Effect::default() }, info)
+    }
+
+    /// How it shakes once it is asked this, if that changes it. (The browser has one effect for all its motors.)
+    pub fn shake(&mut self, ask: &Ask) -> Option<Effect> {
+        let part = |strength: u16| f64::from(strength) / f64::from(u16::MAX);
+        match *ask {
+            Ask::Rumble([low, high], _) if self.shakes[0] => (self.effect.strong, self.effect.weak) = (part(low), part(high)),
+            Ask::RumbleTriggers([left, right], _) if self.shakes[1] => (self.effect.left, self.effect.right) = (part(left), part(right)),
+            _ => return None,
+        }
+        Some(self.effect)
     }
 
     /// What it holds now.
     pub fn read(&mut self, held: &Held) -> Pad {
-        let Reading { numbered, hat, triggers } = self;
+        let Reading { numbered, hat, triggers, .. } = self;
         let laid_out = *hat == Hat::Buttons;
         let pressed = |button: usize| held.buttons.get(button).is_some_and(|(pressed, _)| *pressed);
         // (The standard gamepad's sixth and seventh are its triggers, and its twelfth and on its d-pad.)
@@ -213,7 +239,7 @@ mod tests {
     use crate::{Axis, Button};
 
     fn standard() -> (Told, Held) {
-        let told = Told { id: "Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)".into(), standard: true, trigger_rumble: false };
+        let told = Told { id: "Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)".into(), standard: true, rumble: false, trigger_rumble: false };
         (told, Held { buttons: vec![(false, 0.0); 17], axes: vec![0.0; 4] })
     }
 

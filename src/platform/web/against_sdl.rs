@@ -2,7 +2,9 @@
 //! JavaScript and all, runs on macOS for this: `tools/against-sdl/browser.m`.)
 
 use super::reading::{About, Held, Os, Reading, Told};
-use crate::oracle::{self, Dice, Differ, Oracle, state};
+use crate::gamepad::Ask;
+use crate::oracle::{self, Dice, Differ, Oracle, in_words, state};
+use std::time::Duration;
 
 const AGENTS: [&str; 7] = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
@@ -53,10 +55,11 @@ fn somewhere(dice: &mut Dice, low: f64) -> f64 {
 #[ignore = "it needs SDL built to be asked: tools/against-sdl"]
 fn gamepads() {
     let (mut oracle, mut dice, mut differ) = (Oracle::given(), Dice::NEW, Differ::new("of a page's"));
+    let mut effects_played = 0;
     for number in 0..3000 {
         let agent = dice.one(&AGENTS);
         let effects = dice.one(&["-", "dual-rumble", "dual-rumble trigger-rumble"]);
-        let told = Told { id: dice.one(&IDS).into(), standard: dice.below(3) > 0, trigger_rumble: effects.contains("trigger") };
+        let told = Told { id: dice.one(&IDS).into(), standard: dice.below(3) > 0, rumble: effects != "-", trigger_rumble: effects.contains("trigger") };
         let mapping = if told.standard { "standard" } else { dice.one(&["", "xr-standard"]) };
         let any = [dice.below(13), dice.below(21)];
         let axes = dice.one(&[4, 4, 4, 6, 2, 10, any[0]]);
@@ -69,7 +72,30 @@ fn gamepads() {
         assert!(there.is_some(), "every one is a gamepad");
         (differ.devices, differ.there) = (differ.devices + 1, differ.there + 1);
         let (mut reading, info) = Reading::new(&told, os, &About::of(&told, os), &[], &held);
+        // (SDL says every gamepad it has no mapping for is a "Standard Gamepad", but for what its joystick's name is.)
         assert_eq!(oracle.about(), oracle::About::of(&info), "{told:?} in {agent}");
+        let but_for_the_name = |says: &str| says.split_once('\t').unwrap().1.to_string();
+        assert_eq!(but_for_the_name(&oracle.say("i")), but_for_the_name(&in_words(&info)), "{told:?} in {agent}");
+        // (It says nothing of what shakes like that already.)
+        let mut shakes = [[0; 2]; 2];
+        for _ in 0..6 {
+            let strengths = [0; 2].map(|_: u16| dice.one(&[0, 1, 0x3fff, 0x8000, 0xffff]));
+            let triggers = dice.below(2);
+            oracle.ask(&format!("{} {} {} 60000", ["m", "t"][triggers], strengths[0], strengths[1]));
+            let ask = [Ask::Rumble, Ask::RumbleTriggers][triggers](strengths, Duration::from_mins(1));
+            let can = [told.rumble, told.trigger_rumble][triggers];
+            if can && std::mem::replace(&mut shakes[triggers], strengths) != strengths {
+                effects_played += 1;
+                let how = reading.shake(&ask).unwrap();
+                let (weak, strong, left, right) = (how.weak, how.strong, how.left, how.right);
+                let played = oracle.say("did");
+                let (count, played) = played.split_once(' ').unwrap();
+                assert_eq!(count, effects_played.to_string());
+                let numbers: Vec<f64> = played.split([':', ',', '}']).filter_map(|number| number.parse().ok()).collect();
+                assert!(played.starts_with("dual-rumble {\"startDelay\":0,\"duration\":3000,\"weakMagnitude\":"), "{played}");
+                assert_eq!(numbers, [0.0, 3000.0, weak, strong, left, right], "{played}");
+            }
+        }
 
         reading.read(&held);
         for step in 0..22 {
@@ -94,4 +120,5 @@ fn gamepads() {
         assert!(oracle.ask("gone").is_none());
     }
     differ.done();
+    println!("  and {effects_played} effects played");
 }
