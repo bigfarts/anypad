@@ -133,6 +133,23 @@ impl Drop for Taken {
     }
 }
 
+/// Set an Xbox One controller's interfaces as SDL does: the first to the faster of its settings, which Microsoft's newer
+/// ones have, and the others, which are for its sound, to their first.
+fn choose_settings(device: &nusb::Device, first: &Interface, id: UsbId) {
+    if id.0 == VENDOR_MICROSOFT && first.descriptors().any(|about| about.alternate_setting() == 1) {
+        let _ = first.set_alt_setting(1).wait();
+    }
+    let Ok(configuration) = device.active_configuration() else { return };
+    for other in configuration.interfaces().filter(|other| other.interface_number() != first.interface_number()) {
+        let about = other.first_alt_setting();
+        if (about.class(), about.subclass(), about.protocol()) == (0xff, 71, 208)
+            && let Ok(other) = device.claim_interface(other.interface_number()).wait()
+        {
+            let _ = other.set_alt_setting(0).wait();
+        }
+    }
+}
+
 impl Opened {
     fn new(device: nusb::Device, number: u8, id: UsbId) -> io::Result<Opened> {
         let interface = device.detach_and_claim_interface(number).wait()?;
@@ -147,6 +164,8 @@ impl Opened {
             // These Xbox 360 ones say nothing till they are asked this.
             let ask = ControlIn { control_type: ControlType::Vendor, recipient: Recipient::Interface, request: 1, value: 0x100, index: 0, length: 20 };
             let _ = interface.control_in(ask, Duration::from_millis(100)).wait();
+        } else if subclass == 71 {
+            choose_settings(&taken.device, &interface, id);
         }
         let input = endpoint(&interface)?;
         let mut opened = Opened { input, output: endpoint(&interface).ok(), hid, _taken: taken };

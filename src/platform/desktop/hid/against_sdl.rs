@@ -3,11 +3,13 @@
 //! `tools/against-sdl/build.sh` makes the SDL this asks, and says how to run it.
 
 use super::controller::bench::{Bench, Script, hex};
+use super::gip::tests::{CAN_SAY_WHEN, CAN_SHARE, CLASS, hello, packet, says_it_is};
 use super::switch::tests::{answers, owners, pack};
 use super::*;
 use crate::platform::pads::AXES;
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// SDL's buttons, in its order.
 const BUTTONS: [Button; 26] = [
@@ -68,7 +70,9 @@ struct Case {
     upright: bool,
     /// How far its triggers may be from SDL's, in 32767ths.
     triggers: u32,
-    /// Whether it says something as soon as it is there.
+    /// What it says before its reports.
+    hello: Option<Vec<u8>>,
+    /// Whether it reports as soon as it is there.
     talks: bool,
     report: Report,
 }
@@ -76,7 +80,7 @@ struct Case {
 impl Case {
     fn new(what: &'static str, id: UsbId, bluetooth: bool, report: Report) -> Case {
         let info = Info { id, bluetooth, version: 0x100, usage: (1, 5), product: "Controller".into(), ..Info::default() };
-        Case { what, info, script: Script::default(), upright: false, triggers: 2, talks: true, report }
+        Case { what, info, script: Script::default(), upright: false, triggers: 2, hello: None, talks: true, report }
     }
 
     fn named(mut self, name: &str) -> Case {
@@ -275,6 +279,77 @@ fn xbox_one() -> Vec<Case> {
         case("Xbox Elite 2, first", PRODUCT_XBOX_ONE_ELITE_SERIES_2_BLUETOOTH, report::<55>),
         case("Xbox Elite 2, second", PRODUCT_XBOX_ONE_ELITE_SERIES_2_BLUETOOTH, report::<39>),
         case("Xbox Elite 2, third", PRODUCT_XBOX_ONE_ELITE_SERIES_2_BLE, report::<20>),
+    ]
+}
+
+fn gip() -> Vec<Case> {
+    /// A report, or now and then another message.
+    fn report<const LENGTH: usize>(dice: &mut Dice) -> Vec<u8> {
+        let number = dice.roll() as u8;
+        match dice.roll() % 16 {
+            0 => packet(7, 0x30, number, &[dice.roll() as u8, 0x5b]),
+            1 => packet(3, 0x20, number, &[dice.roll() as u8, 0, 0, 0]),
+            2 => packet(0x21, 0x10, number, &dice.bytes(8)),
+            _ => {
+                let mut report = dice.bytes(LENGTH);
+                // (Its triggers have ten bits.)
+                [3, 5].into_iter().for_each(|high| report[high] &= 3);
+                packet(0x20, 0, number, &report)
+            }
+        }
+    }
+    /// The first Elite's. SDL lets its paddles go when the byte they are in is the same as before, so it never is.
+    fn elites(dice: &mut Dice) -> Vec<u8> {
+        static ODD: AtomicBool = AtomicBool::new(false);
+        let mut report = report::<33>(dice);
+        if let [0x20, _, _, _, report @ ..] = &mut report[..] {
+            report[28] = report[28] & 0x7f | u8::from(ODD.fetch_not(Ordering::Relaxed)) << 7;
+        }
+        report
+    }
+    let guitars: Report = |dice| {
+        let mut report = report::<14>(dice);
+        // (It has five pickups.)
+        if report[0] == 0x20 {
+            report[8] %= 0x50;
+        }
+        report
+    };
+    // (SDL lets these paddles go with each report of the usual kind, and takes them again from the next of their own.)
+    let paddles_apart: Report = |dice| packet(0x0c, 0, 1, &dice.bytes(20));
+    const ELITE_2: UsbId = (VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_ELITE_SERIES_2);
+    let silent = |what, id, report| Case { triggers: 32, ..Case::new(what, id, false, report).raw(CLASS) };
+    let says = |what, id, firmware, name: &str, can: &[u128], report| {
+        let mut case = silent(what, id, report);
+        case.hello = Some(hello(firmware));
+        case.script.answers = says_it_is(name, can);
+        case
+    };
+    const GAMEPAD: &str = "Windows.Xbox.Input.Gamepad";
+    let mut elite_2 = silent("Xbox Elite 2, USB, no hello", ELITE_2, report::<44>);
+    elite_2.script.answers.push(("0c20".into(), packet(0x0c, 0x20, 1, &[1, 0, 0, 0, 0, 0, 5, 0, 21, 0, 0, 0, 0, 0])));
+    let mut rock_candy = silent("PDP's Rock Candy, USB", (VENDOR_PDP, PRODUCT_PDP_ROCK_CANDY), report::<14>);
+    rock_candy.script.answers = says_it_is(GAMEPAD, &[]);
+    vec![
+        says("Xbox One, USB", (VENDOR_MICROSOFT, 0x02dd), [1, 2], GAMEPAD, &[], report::<14>),
+        silent("Xbox One, USB, no hello", (VENDOR_MICROSOFT, 0x02dd), report::<14>),
+        says("Xbox Series X, USB", (VENDOR_MICROSOFT, PRODUCT_XBOX_SERIES_X), [5, 9], GAMEPAD, &[CAN_SHARE], report::<44>),
+        silent("Xbox Series X, USB, no hello", (VENDOR_MICROSOFT, PRODUCT_XBOX_SERIES_X), report::<44>),
+        says("Another's for Series X, USB", (VENDOR_PDP, 0xfff0), [1, 0], GAMEPAD, &[CAN_SHARE], report::<32>),
+        says("Another's for Series X that says when, USB", (VENDOR_PDP, 0xfff0), [1, 0], GAMEPAD, &[CAN_SHARE, CAN_SAY_WHEN], report::<44>),
+        says("Another's with no share button, USB", (VENDOR_PDP, 0xfff0), [1, 0], GAMEPAD, &[], report::<32>),
+        says("Xbox Elite, USB", (VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_ELITE_SERIES_1), [1, 2], GAMEPAD, &[], elites),
+        says("Xbox Elite 2, USB, firmware 4", ELITE_2, [4, 8], GAMEPAD, &[CAN_SHARE], report::<18>),
+        says("Xbox Elite 2, USB, firmware 5.21", ELITE_2, [5, 21], GAMEPAD, &[CAN_SHARE], report::<44>),
+        says("Xbox Elite 2, USB, firmware 5.13", ELITE_2, [5, 13], GAMEPAD, &[CAN_SHARE], paddles_apart),
+        elite_2,
+        rock_candy,
+        says("Xbox One arcade stick", (VENDOR_HORI, 0xfff0), [1, 0], "Windows.Xbox.Input.ArcadeStick", &[], report::<30>),
+        silent("Razer's Atrox", (VENDOR_RAZER, PRODUCT_RAZER_ATROX), report::<14>),
+        says("Xbox One flight stick", (VENDOR_HORI, 0xfff0), [1, 0], "Microsoft.Xbox.Input.FlightStick", &[], report::<20>),
+        silent("Thrustmaster's HOTAS One", (VENDOR_THRUSTMASTER, PRODUCT_THRUSTMASTER_T_FLIGHT_HOTAS_ONE), report::<22>),
+        says("PDP's guitar, Xbox One", (VENDOR_PDP, 0x0170), [1, 0], "PDP.Xbox.Guitar.Jaguar", &[], guitars),
+        says("Mad Catz's drums, Xbox One", (VENDOR_MADCATZ, 0x4262), [1, 0], "MadCatz.Xbox.Drums.Glam", &[], report::<6>),
     ]
 }
 
@@ -563,9 +638,9 @@ fn holds(bench: &Bench, upright: bool) -> Option<(Vec<Button>, [i32; 6])> {
 fn against_sdl() {
     let program = std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program tools/against-sdl/build.sh made");
     let mut failed = false;
-    for case in [playstation(), playstation_3(), switch(), xbox_one(), flydigi(), sinput(), valve(), gamecube(), switch_2(), others()].into_iter().flatten() {
+    for case in [playstation(), playstation_3(), switch(), xbox_one(), gip(), flydigi(), sinput(), valve(), gamecube(), switch_2(), others()].into_iter().flatten() {
         let mut dice = Dice::NEW;
-        let first: Vec<_> = case.talks.then(|| (case.report)(&mut dice)).into_iter().collect();
+        let first: Vec<_> = case.hello.clone().into_iter().chain(case.talks.then(|| (case.report)(&mut dice))).collect();
         let mut oracle = Oracle::new(&program, &case, &first);
         let Case { what, info, script, upright, triggers, report, .. } = case;
         let mut bench = Bench::new(info, script, &first);
@@ -578,8 +653,8 @@ fn against_sdl() {
             age = if sdl.is_some() { age + 1 } else { 0 };
             let same = match (&sdl, &ours) {
                 // SDL leaves out up to three reports once a controller has come. They are there for it all the same.
-                // (At rest, an axis it turns around is at -1.)
-                (Some((held, axes)), Some(_)) if age <= 3 && held.is_empty() && axes.iter().all(|at| matches!(at, -1 | 0)) => {
+                // (At rest, an axis it turns around is at -1, and a trigger that isn't there is half pressed.)
+                (Some((held, axes)), Some(_)) if age <= 3 && held.is_empty() && axes.iter().all(|at| matches!(at, -1 | 0 | 16383)) => {
                     start = [None; 6];
                     true
                 }
@@ -593,7 +668,7 @@ fn against_sdl() {
                             if !still {
                                 *start = Some(i32::MAX);
                             }
-                            sdl.abs_diff(*ours) <= if still { 32767 / 80 + near } else { near }
+                            (*sdl, *ours) == (16383, 0) || sdl.abs_diff(*ours) <= if still { 32767 / 80 + near } else { near }
                         })
                 }
                 (None, None) => true,

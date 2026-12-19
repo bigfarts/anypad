@@ -6,6 +6,7 @@ mod against_sdl;
 mod controller;
 mod flydigi;
 mod gamecube;
+mod gip;
 mod plain;
 mod playstation;
 mod playstation3;
@@ -27,7 +28,7 @@ use controller::{Controller, Gone};
 use std::time::Duration;
 
 /// Every kind of controller with a driver, in the order they are asked.
-const DRIVERS: [&Kind; 22] = [
+const DRIVERS: [&Kind; 23] = [
     &gamecube::ADAPTER,
     &gamecube::EVORETRO,
     &plain::LUNA,
@@ -45,6 +46,7 @@ const DRIVERS: [&Kind; 22] = [
     &switch2::SWITCH_2,
     &xbox360::WIRED,
     &xbox360::WIRELESS,
+    &gip::GIP,
     &xbox_one::BLUETOOTH,
     &plain::EIGHT_BIT_DO,
     &flydigi::FLYDIGI,
