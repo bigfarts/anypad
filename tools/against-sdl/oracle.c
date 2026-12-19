@@ -1,10 +1,12 @@
-/* SDL, reading a controller that isn't there: everything of it is real but its HID devices and its clock.
+/* SDL, reading a controller that isn't there: everything of it is real but its HID devices, its clock and its thread
+ * for writing, without which it does the same every time.
  *
- *   oracle <vendor> <product> <version> <bluetooth> <usage page> <usage> <serial> <maker> <product> [<what it says>...]
+ *   oracle <vendor> <product> <version> <bluetooth> <usage page> <usage> <serial> <maker> <product> <interface> [<what it says>...]
  *
- * What the controller says: f<hex> is a feature report, r<hex> an input report it has sent before it is opened. Then
- * each line of input is r<hex>, an input report, or w<milliseconds>, a wait. Each is answered with the gamepad's state:
- * "-" if there is none, or its buttons' bits and its six axes.
+ * What the controller says: f<hex> is a feature report, r<hex> an input report it has sent before it is opened, and
+ * a<hex>=<hex> an input report it answers an output report with that starts with the first, in which dots are any
+ * digits. Then each line of input is r<hex>, an input report, or w<milliseconds>, a wait. Each is answered with the
+ * gamepad's state: "-" if there is none, or its buttons' bits and its six axes.
  */
 #include "SDL_internal.h"
 #include <SDL3/SDL.h>
@@ -12,14 +14,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "joystick/hidapi/SDL_hidapijoystick_c.h"
+#include "joystick/hidapi/SDL_hidapi_rumble.h"
 #include <wchar.h>
 
 typedef struct { int length; Uint8 data[512]; } Report;
+typedef struct { const char *asked; Report said; } Answer;
 
 static Uint64 now = SDL_NS_PER_SECOND;
 static struct SDL_hid_device_info info;
 static Report features[256], queue[64];
-static int queued;
+static Answer answers[32];
+static int queued, answering;
 static int handle;
 
 Uint64 SDL_GetTicksNS(void) { return now; }
@@ -42,7 +48,33 @@ SDL_hid_device *SDL_hid_open_path(const char *path) { return (SDL_hid_device *)&
 SDL_hid_device *SDL_hid_open(unsigned short vendor, unsigned short product, const wchar_t *serial) { return NULL; }
 int SDL_hid_close(SDL_hid_device *dev) { return 0; }
 int SDL_hid_set_nonblocking(SDL_hid_device *dev, int nonblock) { return 0; }
-int SDL_hid_write(SDL_hid_device *dev, const unsigned char *data, size_t length) { return (int)length; }
+static void push(Report report)
+{
+    if (queued == SDL_arraysize(queue)) {
+        fputs("too many reports wait\n", stderr);
+        exit(1);
+    }
+    queue[queued++] = report;
+}
+int SDL_hid_write(SDL_hid_device *dev, const unsigned char *data, size_t length)
+{
+    for (int i = 0; i < answering; ++i) {
+        const char *asked = answers[i].asked;
+        size_t at = 0;
+        for (; asked[at * 2] != '=' && at < length; ++at) {
+            char byte[3];
+            snprintf(byte, sizeof(byte), "%02x", data[at]);
+            if (asked[at * 2] != '.' && memcmp(byte, asked + at * 2, 2) != 0) {
+                break;
+            }
+        }
+        if (asked[at * 2] == '=') {
+            push(answers[i].said);
+            break;
+        }
+    }
+    return (int)length;
+}
 int SDL_hid_send_feature_report(SDL_hid_device *dev, const unsigned char *data, size_t length) { return (int)length; }
 int SDL_hid_get_feature_report(SDL_hid_device *dev, unsigned char *data, size_t length)
 {
@@ -59,6 +91,7 @@ int SDL_hid_get_report_descriptor(SDL_hid_device *dev, unsigned char *buf, size_
 int SDL_hid_read_timeout(SDL_hid_device *dev, unsigned char *data, size_t length, int milliseconds)
 {
     if (!queued) {
+        now += SDL_MS_TO_NS(SDL_max(milliseconds, 0));
         return 0;
     }
     length = SDL_min(length, (size_t)queue[0].length);
@@ -69,6 +102,21 @@ int SDL_hid_read_timeout(SDL_hid_device *dev, unsigned char *data, size_t length
 int SDL_hid_read(SDL_hid_device *dev, unsigned char *data, size_t length) { return SDL_hid_read_timeout(dev, data, length, 0); }
 struct SDL_hid_device_info *SDL_hid_get_device_info(SDL_hid_device *dev) { return &info; }
 SDL_PropertiesID SDL_hid_get_properties(SDL_hid_device *dev) { return 0; }
+
+bool SDL_HIDAPI_LockRumble(void) { return true; }
+void SDL_HIDAPI_UnlockRumble(void) {}
+void SDL_HIDAPI_QuitRumble(void) {}
+bool SDL_HIDAPI_GetPendingRumbleLocked(SDL_HIDAPI_Device *device, Uint8 **data, int **size, int *maximum_size) { return false; }
+int SDL_HIDAPI_SendRumble(SDL_HIDAPI_Device *device, const Uint8 *data, int size) { return SDL_hid_write(device->dev, data, size); }
+int SDL_HIDAPI_SendRumbleAndUnlock(SDL_HIDAPI_Device *device, const Uint8 *data, int size) { return SDL_hid_write(device->dev, data, size); }
+int SDL_HIDAPI_SendRumbleWithCallbackAndUnlock(SDL_HIDAPI_Device *device, const Uint8 *data, int size, SDL_HIDAPI_RumbleSentCallback callback, void *userdata)
+{
+    SDL_hid_write(device->dev, data, size);
+    if (callback) {
+        callback(userdata);
+    }
+    return size;
+}
 
 static Report read_hex(const char *hex)
 {
@@ -130,7 +178,7 @@ int main(int argc, char **argv)
 {
     static char line[2048];
 
-    if (argc < 10) {
+    if (argc < 11) {
         return 2;
     }
     info.path = "there";
@@ -143,13 +191,15 @@ int main(int argc, char **argv)
     info.serial_number = wide(argv[7]);
     info.manufacturer_string = wide(argv[8]);
     info.product_string = wide(argv[9]);
-    info.interface_number = -1;
-    for (int i = 10; i < argc; ++i) {
+    info.interface_number = atoi(argv[10]);
+    for (int i = 11; i < argc; ++i) {
         Report report = read_hex(argv[i] + 1);
         if (argv[i][0] == 'f') {
             features[report.data[0]] = report;
+        } else if (argv[i][0] == 'a') {
+            answers[answering++] = (Answer){ argv[i] + 1, read_hex(strchr(argv[i], '=') + 1) };
         } else {
-            queue[queued++] = report;
+            push(report);
         }
     }
 
@@ -166,7 +216,7 @@ int main(int argc, char **argv)
         if (line[0] == 'r') {
             /* (Long enough after the last that no button is held back, and too short to seem gone.) */
             now += SDL_MS_TO_NS(300);
-            queue[queued++] = read_hex(line + 1);
+            push(read_hex(line + 1));
         } else {
             now += SDL_MS_TO_NS(atoi(line + 1));
         }

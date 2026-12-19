@@ -6,9 +6,9 @@ sdl=$1 built=$2 out=$3 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 config=$(dirname "$(find "$built" -name SDL_build_config.h | head -1)")
 flags="-O1 -w -DUSING_GENERATED_CONFIG_H -I $config -I $sdl/include -I $sdl/src"
-# SDL's clock and its HID devices make way for the oracle's.
+# SDL's clock, its HID devices and its thread for writing make way for the oracle's.
 cp "$(find "$built" -name libSDL3.a | head -1)" "$work/libSDL3.a"; chmod u+w "$work/libSDL3.a"
-for part in SDL_hidapi.c SDL_timer.c; do ar d "$work/libSDL3.a" "$(ar t "$work/libSDL3.a" | grep -x "$part.o")"; done
+for part in SDL_hidapi.c SDL_hidapi_rumble.c SDL_timer.c; do ar d "$work/libSDL3.a" "$(ar t "$work/libSDL3.a" | grep -x "$part.o")"; done
 ranlib "$work/libSDL3.a" 2>/dev/null
 clocks=$(for f in GetTicksNS GetTicks DelayNS DelayPrecise Delay; do printf -- "-DSDL_%s_REAL=SDL_%s_LEFT " $f $f; done)
 cc $flags $clocks -c "$sdl/src/timer/SDL_timer.c" -o "$work/timer.o"

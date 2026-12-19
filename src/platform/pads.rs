@@ -68,6 +68,15 @@ impl Pad {
         let low = if matches!(axis, Axis::TriggerLeft | Axis::TriggerRight) { 0.0 } else { -1.0 };
         self.axes[axis as usize] = value.clamp(low, 1.0);
     }
+
+    /// What two halves hold together, each having nothing in the other's places.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub fn join(&self, other: &Pad) -> Pad {
+        Pad {
+            held: std::array::from_fn(|at| self.held[at] || other.held[at]),
+            axes: std::array::from_fn(|at| if self.axes[at] == 0.0 { other.axes[at] } else { self.axes[at] }),
+        }
+    }
 }
 
 /// The pads known, by the backend's own key for each (a controller's address, a device's id), with their [`Id`]s
@@ -102,6 +111,14 @@ impl<K: std::hash::Hash + Eq + Clone> Pads<K> {
         if let Some((id, _)) = self.known.remove(key) {
             self.queue.push(Event { pad: id, kind: EventKind::Disconnected });
         }
+    }
+
+    /// Every pad but those to keep is gone, the first that came first.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub fn retain(&mut self, keep: impl Fn(&K) -> bool) {
+        let mut gone: Vec<(Id, K)> = self.known.iter().filter(|(key, _)| !keep(key)).map(|(key, (id, _))| (*id, key.clone())).collect();
+        gone.sort_by_key(|(id, _)| id.0);
+        gone.iter().for_each(|(_, key)| self.disconnect(key));
     }
 
     /// The state of the pad `key` as last seen (at rest for one not known).

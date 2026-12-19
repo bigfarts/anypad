@@ -1,28 +1,51 @@
-//! Controllers read over HID, each kind by a driver of its own.
-//!
-//! Every controller has a thread, which opens it, sets it up and reads its reports till it is gone. So a driver can
-//! wait for its controller and nobody waits for the driver: [`super::Gamepads`] is sent what changed.
+//! Controllers read over HID, each kind by a driver of its own, and each controller on a thread of its own
+//! ([`controller`]).
 
 #[cfg(test)]
 mod against_sdl;
+mod controller;
+mod plain;
 mod playstation;
+mod switch;
+mod xbox360;
 
-use super::devices::{self, PadType, System, UsbId};
+pub(super) use controller::{Device, News, Reader, Sent};
+pub(super) use switch::Half;
+
+use super::devices::{self, PadType, UsbId};
 use super::ids::*;
-use super::steam::Steam;
 use crate::platform::pads::Pad;
-use std::io;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use crate::{Axis, Button};
+use controller::{Controller, Gone};
+use std::time::Duration;
 
 /// Every kind of controller with a driver, in the order they are asked.
-const DRIVERS: [&Kind; 2] = [&playstation::DUALSHOCK_4, &playstation::DUALSENSE];
+const DRIVERS: [&Kind; 11] = [
+    &plain::LUNA,
+    &plain::SHIELD,
+    &playstation::DUALSHOCK_4,
+    &playstation::DUALSENSE,
+    &plain::STADIA,
+    &plain::HORI,
+    &switch::SWITCH,
+    &xbox360::WIRED,
+    &xbox360::WIRELESS,
+    &plain::EIGHT_BIT_DO,
+    &plain::ZUIKI,
+];
+
+/// A kind of controller.
+struct Kind {
+    /// Whether a device may be one, before it is opened.
+    may_be: fn(&Info, PadType) -> bool,
+    /// Its driver, which is through at once with a device that is none after all.
+    run: fn(&mut Controller) -> Result<(), Gone>,
+}
 
 /// How long a controller just attached is left before it is opened: it may not answer yet.
 const SETTLES: Duration = Duration::from_millis(10);
 
-/// How long a controller may say nothing before its driver is asked about it.
+/// How long a controller that always has something to say may say nothing before it is looked after.
 const QUIET: Duration = Duration::from_millis(500);
 
 /// A HID device, as its system lists it.
@@ -33,6 +56,12 @@ pub(super) struct Info {
     pub id: UsbId,
     pub version: u16,
     pub bluetooth: bool,
+    /// Which of its USB device's interfaces it is, if the system knows.
+    pub interface: Option<u8>,
+    /// That interface's class, subclass and protocol; zeros if the system doesn't know.
+    pub class: (u8, u8, u8),
+    /// Whether the 360Controller driver has it, which turns its sticks' vertical axes around (macOS).
+    pub driver_360: bool,
     /// The usage page and the usage of what it says it is; zeros if the system doesn't know.
     pub usage: (u16, u16),
     pub maker: String,
@@ -58,150 +87,6 @@ impl Info {
     }
 }
 
-/// A HID device opened. A report's first byte is its number, or 0 if the device doesn't number them.
-pub(super) trait Device {
-    /// Its next input report, or `None` if there is none in time. An error is the device's end.
-    fn read(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>>;
-
-    /// Send it an output report.
-    fn write(&mut self, report: &[u8]) -> io::Result<()>;
-
-    /// Ask it for a feature report, of `length` bytes at most.
-    fn feature(&mut self, number: u8, length: usize) -> io::Result<Vec<u8>>;
-}
-
-/// A kind of controller.
-struct Kind {
-    /// Whether a device may be one, before it is opened.
-    may_be: fn(&Info, PadType) -> bool,
-    /// Set one up that is opened, or say it is none after all.
-    open: fn(&Info, PadType, &mut dyn Device) -> Option<Opened>,
-}
-
-struct Opened {
-    driver: Box<dyn Driver>,
-    /// The controller's own number, which it has however it is attached.
-    serial: String,
-    /// Whether it is there, where the device may be a dongle with none on.
-    here: bool,
-}
-
-trait Driver {
-    /// What a report says. `None` if it isn't the controller's own.
-    fn report(&mut self, report: &[u8]) -> Option<Change>;
-
-    /// The controller has said nothing for a while.
-    fn quiet(&mut self, _device: &mut dyn Device) -> Option<Change> {
-        None
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) enum Change {
-    /// The controller is there, and this is what it holds.
-    Holds(Pad),
-    /// The controller has gone, and the device it was on hasn't.
-    Away,
-}
-
-/// What a controller's thread sends of it.
-pub(super) struct Sent {
-    /// Its device's [`Info::key`].
-    pub key: u64,
-    pub news: News,
-}
-
-pub(super) enum News {
-    Found { bluetooth: bool, serial: String, here: bool },
-    Changed(Change),
-    Gone,
-}
-
-/// What reads the controllers a system's module finds.
-#[derive(Clone)]
-pub(super) struct Reader {
-    steam: Arc<Steam>,
-    news: Sender<Sent>,
-    /// Gone once nobody wants the news.
-    wanted: Weak<()>,
-}
-
-impl Reader {
-    /// One that reads till the last part, which wants its news, is dropped.
-    pub fn new(steam: Arc<Steam>) -> (Reader, Receiver<Sent>, Arc<()>) {
-        let (news, sent) = channel();
-        let wanting = Arc::new(());
-        (Reader { steam, news, wanted: Arc::downgrade(&wanting) }, sent, wanting)
-    }
-
-    pub fn wanted(&self) -> bool {
-        self.wanted.strong_count() > 0
-    }
-
-    /// Read a device just found, if it may be a controller, on a thread of its own.
-    pub fn attach<D: Device>(&self, info: Info, open: impl FnOnce() -> io::Result<D> + Send + 'static) {
-        let name = info.name();
-        log::debug!("gamepad: a HID device: {name}, {:04x}:{:04x}, usage {:02x}:{:02x}", info.id.0, info.id.1, info.usage.0, info.usage.1);
-        if !info.for_games() || devices::ignored(System::HERE, &self.steam, info.id, info.version, &name) {
-            return;
-        }
-        let pad_type = devices::pad_type(info.id, Some(&name), false);
-        if !DRIVERS.iter().any(|kind| (kind.may_be)(&info, pad_type)) {
-            return;
-        }
-        let reader = self.clone();
-        let read = move || {
-            std::thread::sleep(SETTLES);
-            match open() {
-                Ok(mut device) => {
-                    if let Err(why) = reader.read(&info, pad_type, &mut device) {
-                        log::debug!("gamepad: {name}: {why}");
-                    }
-                }
-                Err(why) => log::warn!("gamepad: opening {name}: {why}"),
-            }
-            reader.send(info.key, News::Gone);
-        };
-        if let Err(why) = std::thread::Builder::new().name("anypad controller".into()).spawn(read) {
-            log::warn!("gamepad: a thread for a controller: {why}");
-        }
-    }
-
-    /// Read a controller till it is gone, which is an error, or nobody wants its news.
-    fn read(&self, info: &Info, pad_type: PadType, device: &mut dyn Device) -> io::Result<()> {
-        let mut kinds = DRIVERS.iter().filter(|kind| (kind.may_be)(info, pad_type));
-        let Some(Opened { mut driver, serial, here }) = kinds.find_map(|kind| (kind.open)(info, pad_type, device)) else {
-            return Ok(());
-        };
-        self.send(info.key, News::Found { bluetooth: info.bluetooth, serial: plain(&serial), here });
-        let mut heard = Instant::now();
-        while self.wanted() {
-            let report = device.read(QUIET.saturating_sub(heard.elapsed()))?;
-            let mut change = report.and_then(|report| driver.report(&report));
-            if change.is_some() {
-                heard = Instant::now();
-            } else if heard.elapsed() >= QUIET {
-                heard = Instant::now();
-                change = driver.quiet(device);
-            }
-            if let Some(change) = change {
-                self.send(info.key, News::Changed(change));
-            }
-        }
-        Ok(())
-    }
-
-    fn send(&self, key: u64, news: News) {
-        // (Nobody may want it any more, which the loops look at themselves.)
-        let _ = self.news.send(Sent { key, news });
-    }
-}
-
-/// A serial number without what each system and controller puts between its digits.
-fn plain(serial: &str) -> String {
-    serial.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase()
-}
-
 /// `N` of a report's bytes, if it has them.
 fn bytes<const N: usize>(report: &[u8], at: usize) -> Option<[u8; N]> {
     report.get(at..at + N)?.try_into().ok()
@@ -219,32 +104,52 @@ fn crc32(data: impl IntoIterator<Item = u8>) -> u32 {
     })
 }
 
+/// Where a stick is, by how far it is from its middle in 32767ths.
+fn place(from_middle: i32) -> f32 {
+    from_middle as f32 / 32767.0
+}
+
+const STICKS: [Axis; 4] = [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis::RightY];
+const TRIGGERS: [Axis; 2] = [Axis::TriggerLeft, Axis::TriggerRight];
+
+fn sticks(pad: &mut Pad, places: [f32; 4]) {
+    STICKS.into_iter().zip(places).for_each(|(axis, place)| pad.set_axis(axis, place));
+}
+
+/// Triggers that say where they are in a byte.
+fn triggers(pad: &mut Pad, places: [u8; 2]) {
+    TRIGGERS.into_iter().zip(places).for_each(|(axis, place)| pad.set_axis(axis, f32::from(place) / 255.0));
+}
+
+/// Triggers that are only pressed or not.
+fn trigger_buttons(pad: &mut Pad, pressed: [bool; 2]) {
+    TRIGGERS.into_iter().zip(pressed).for_each(|(axis, pressed)| pad.set_axis(axis, f32::from(u8::from(pressed))));
+}
+
+/// Press the buttons whose bits a byte has.
+fn press(pad: &mut Pad, byte: u8, buttons: &[(u8, Button)]) {
+    buttons.iter().for_each(|(bit, button)| pad.set(*button, byte & bit != 0));
+}
+
+/// Press a d-pad that says which of eight ways it is pressed, around from up. Any other number is none.
+fn dpad(pad: &mut Pad, around: u8) {
+    pad.set(Button::DPadUp, matches!(around, 7 | 0 | 1));
+    pad.set(Button::DPadRight, matches!(around, 1..=3));
+    pad.set(Button::DPadDown, matches!(around, 3..=5));
+    pad.set(Button::DPadLeft, matches!(around, 5..=7));
+}
+
+/// An address as a serial number.
+fn address(bytes: impl IntoIterator<Item = u8>) -> String {
+    bytes.into_iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{HashMap, VecDeque};
 
-    /// A device that says what it is told to, and is gone after that.
-    #[derive(Default)]
-    pub struct Scripted {
-        pub reports: VecDeque<Vec<u8>>,
-        pub features: HashMap<u8, Vec<u8>>,
-        pub written: Vec<Vec<u8>>,
-    }
-
-    impl Device for Scripted {
-        fn read(&mut self, _wait: Duration) -> io::Result<Option<Vec<u8>>> {
-            self.reports.pop_front().map(Some).ok_or_else(|| io::ErrorKind::NotConnected.into())
-        }
-
-        fn write(&mut self, report: &[u8]) -> io::Result<()> {
-            self.written.push(report.into());
-            Ok(())
-        }
-
-        fn feature(&mut self, number: u8, _length: usize) -> io::Result<Vec<u8>> {
-            self.features.get(&number).cloned().ok_or_else(|| io::ErrorKind::Unsupported.into())
-        }
+    pub fn buttons(pad: &Pad) -> Vec<Button> {
+        crate::platform::pads::BUTTONS.into_iter().filter(|button| pad.held(*button)).collect()
     }
 
     #[test]
@@ -259,26 +164,21 @@ mod tests {
     }
 
     #[test]
+    fn the_dpad_goes_around() {
+        use Button::{DPadDown as Down, DPadLeft as Left, DPadRight as Right, DPadUp as Up};
+        let around: [&[Button]; 9] = [&[Up], &[Up, Right], &[Right], &[Down, Right], &[Down], &[Down, Left], &[Left], &[Up, Left], &[]];
+        for (at, directions) in (0..).zip(around) {
+            let mut pad = Pad::default();
+            dpad(&mut pad, at);
+            assert_eq!(buttons(&pad), directions);
+        }
+    }
+
+    #[test]
     fn only_what_is_for_games_is_read() {
         let usage = |id, usage| Info { id, usage, ..Info::default() }.for_games();
         assert!(usage((VENDOR_SONY, 1), (1, 5)) && usage((VENDOR_SONY, 1), (0, 0)));
         assert!(!usage((VENDOR_SONY, 1), (1, 6)) && !usage((VENDOR_SONY, 1), (0xff00, 5)));
         assert!(usage((VENDOR_VALVE, 1), (0xff00, 1)));
-    }
-
-    /// A device's thread says it was found, what it held, and that it is gone.
-    #[test]
-    fn a_controller_is_read_till_it_is_gone() {
-        let (reader, sent, _wanting) = Reader::new(Arc::default());
-        let info = Info { key: 5, id: (VENDOR_SONY, 0x09cc), serial: "AA-bb:01".into(), ..Info::default() };
-        let mut report = vec![0; 64];
-        report[0] = 1;
-        reader.attach(info, move || Ok(Scripted { reports: [report].into(), ..Scripted::default() }));
-        drop(reader);
-        let news: Vec<Sent> = sent.iter().collect();
-        assert!(news.iter().all(|sent| sent.key == 5));
-        assert!(matches!(&news[0].news, News::Found { bluetooth: false, serial, here: true } if serial == "aabb01"));
-        assert!(matches!(news[1].news, News::Changed(Change::Holds(_))));
-        assert!(matches!(news[2].news, News::Gone) && news.len() == 3);
     }
 }

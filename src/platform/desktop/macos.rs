@@ -7,12 +7,12 @@ use super::hid::{Device, Info, Reader};
 use super::ids::*;
 use objc2_core_foundation::{CFBoolean, CFNumber, CFRetained, CFRunLoop, CFRunLoopMode, CFRunLoopRunResult, CFString, kCFRunLoopDefaultMode};
 use objc2_io_kit::{
-    IOHIDDevice, IOHIDManager, IOHIDReportType, IOObjectRelease, IOObjectRetain, IORegistryEntryGetRegistryEntryID, IOReturn, io_service_t,
-    kIOReturnSuccess,
+    IOHIDDevice, IOHIDManager, IOHIDReportType, IOObjectConformsTo, IOObjectRelease, IOObjectRetain, IORegistryEntryGetRegistryEntryID,
+    IORegistryEntrySearchCFProperty, IOReturn, io_service_t, kIORegistryIterateParents, kIORegistryIterateRecursively, kIOReturnSuccess,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::ffi::c_void;
+use std::ffi::{CStr, c_char, c_void};
 use std::io;
 use std::ptr::{NonNull, null_mut};
 use std::time::{Duration, Instant};
@@ -71,17 +71,39 @@ fn info(device: &IOHIDDevice, key: u64) -> Info {
         let made_up = property("HIDVirtualDevice").and_then(|value| value.downcast::<CFBoolean>().ok()).is_some_and(|made_up| made_up.as_bool());
         version = u16::from(!made_up);
     }
+    // ("Bluetooth", and "Bluetooth Low Energy" with and without its spaces.)
+    let bluetooth = text("Transport").starts_with("Bluetooth");
     Info {
         key,
         id,
         version,
-        // ("Bluetooth", and "Bluetooth Low Energy" with and without its spaces.)
-        bluetooth: text("Transport").starts_with("Bluetooth"),
+        bluetooth,
+        interface: if bluetooth { None } else { interface(device.service()) },
+        // (The system has a driver of its own for what would be told by this.)
+        class: (0, 0, 0),
+        // SAFETY: a service the device holds, and a name that ends in a zero.
+        driver_360: unsafe { IOObjectConformsTo(device.service(), &mut io_name(c"Xbox360ControllerClass")) },
         usage: (number("PrimaryUsagePage"), number("PrimaryUsage")),
         maker: text("Manufacturer"),
         product: text("Product"),
         serial: text("SerialNumber"),
     }
+}
+
+/// Which of its USB device's interfaces a HID device is, which is a thing said of one it is attached through.
+fn interface(service: io_service_t) -> Option<u8> {
+    let key = CFString::from_static_str("bInterfaceNumber");
+    let parents = kIORegistryIterateRecursively | kIORegistryIterateParents;
+    // SAFETY: a service held by its device, a name that ends in a zero, and a key.
+    let number = unsafe { IORegistryEntrySearchCFProperty(service, &mut io_name(c"IOService"), Some(&key), None, parents) }?;
+    u8::try_from(number.downcast::<CFNumber>().ok()?.as_i64()?).ok()
+}
+
+/// A name as IOKit takes one.
+fn io_name(name: &CStr) -> [c_char; 128] {
+    let mut place = [0; 128];
+    place.iter_mut().zip(name.to_bytes()).for_each(|(place, byte)| *place = byte.cast_signed());
+    place
 }
 
 /// A device's entry in the system's registry, held. It can go to another thread, as the device itself can't.

@@ -2,10 +2,10 @@
 //!
 //! `tools/against-sdl/build.sh` makes the SDL this asks, and says how to run it.
 
-use super::tests::Scripted;
+use super::controller::bench::{Bench, Script, hex};
+use super::switch::tests::{answers, owners};
 use super::*;
 use crate::platform::pads::AXES;
-use crate::{Axis, Button};
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -55,20 +55,49 @@ impl Dice {
     }
 }
 
+type Report = fn(&mut Dice) -> Vec<u8>;
+
 /// A controller, and how it reports.
 struct Case {
     what: &'static str,
     info: Info,
-    features: Vec<Vec<u8>>,
-    /// Whether it has sent a report by the time it is opened.
-    first: bool,
-    report: fn(&mut Dice) -> Vec<u8>,
+    script: Script,
+    /// Whether it is a Joy-Con held as one of a pair.
+    upright: bool,
+    report: Report,
 }
 
 impl Case {
-    fn new(what: &'static str, id: UsbId, bluetooth: bool, report: fn(&mut Dice) -> Vec<u8>) -> Case {
+    fn new(what: &'static str, id: UsbId, bluetooth: bool, report: Report) -> Case {
         let info = Info { id, bluetooth, version: 0x100, usage: (1, 5), product: "Controller".into(), ..Info::default() };
-        Case { what, info, features: Vec::new(), first: true, report }
+        Case { what, info, script: Script::default(), upright: false, report }
+    }
+
+    fn named(mut self, name: &str) -> Case {
+        self.info.product = name.into();
+        self
+    }
+
+    fn interface(mut self, interface: u8) -> Case {
+        self.info.interface = Some(interface);
+        self
+    }
+
+    fn upright(mut self) -> Case {
+        self.upright = true;
+        self
+    }
+
+    /// With a feature report it has.
+    fn has(mut self, feature: &[u8]) -> Case {
+        self.script.features.insert(feature[0], feature.into());
+        self
+    }
+
+    /// With the answers of a Switch's controller.
+    fn says(mut self, model: u8) -> Case {
+        self.script.answers.extend(answers(model));
+        self
     }
 }
 
@@ -89,34 +118,36 @@ fn signed(dice: &mut Dice, length: usize, start: &[u8]) -> Vec<u8> {
     report
 }
 
-fn cases() -> Vec<Case> {
+/// The same, where the byte at `AT` isn't 0: SDL takes a 0 there for nothing new in a controller's first report, and
+/// so misses the d-pad's up.
+fn around<const AT: usize>(dice: &mut Dice, length: usize, start: &[u8]) -> Vec<u8> {
+    let mut report = anyhow(dice, length, start);
+    report[AT] = report[AT].max(1);
+    report
+}
+
+fn playstation() -> Vec<Case> {
     let says = |mark, kind, parts| {
         let mut answer = vec![0; 48];
         // (The 0x40 is a touchpad, which SDL has no button for otherwise.)
         (answer[0], answer[2], answer[4], answer[5], answer[24]) = (3, mark, 0x40, kind, parts);
-        vec![answer]
+        answer
     };
-    let dualshock: fn(&mut Dice) -> Vec<u8> = |dice| {
-        let mut report = anyhow(dice, 64, &[1]);
-        // (SDL takes a zero here for nothing new in a controller's first report, and so misses the d-pad's up.)
-        report[5] = report[5].max(1);
-        report
-    };
+    let dualshock: Report = |dice| around::<5>(dice, 64, &[1]);
     // (SDL leaves out the first report once it has opened this one, so with another left out it would seem gone.)
-    let nacons: fn(&mut Dice) -> Vec<u8> = |dice| {
-        let mut report = anyhow(dice, 64, &[1]);
-        report[5] = report[5].max(1);
+    let nacons: Report = |dice| {
+        let mut report = around::<5>(dice, 64, &[1]);
         report[31] &= !4;
         report
     };
-    let dualsense: fn(&mut Dice) -> Vec<u8> = |dice| anyhow(dice, 64, &[1]);
+    let dualsense: Report = |dice| anyhow(dice, 64, &[1]);
     // (The pickups are few, so most bytes would be none of them.)
-    let ps4_guitar: fn(&mut Dice) -> Vec<u8> = |dice| {
+    let ps4_guitar: Report = |dice| {
         let mut report = anyhow(dice, 64, &[1]);
         report[43] %= 8;
         report
     };
-    let ps5_guitar: fn(&mut Dice) -> Vec<u8> = |dice| {
+    let ps5_guitar: Report = |dice| {
         let mut report = anyhow(dice, 64, &[1]);
         report[40] %= 8;
         report
@@ -125,17 +156,102 @@ fn cases() -> Vec<Case> {
         Case::new("DualShock 4, USB", (VENDOR_SONY, 0x09cc), false, dualshock),
         Case::new("DualShock 4, Bluetooth", (VENDOR_SONY, 0x09cc), true, |dice| signed(dice, 78, &[0x11, 0xc0])),
         Case::new("DualShock 4, Bluetooth, short", (VENDOR_SONY, 0x09cc), true, |dice| anyhow(dice, 10, &[1])),
-        Case { features: vec![vec![0x12, 1, 2, 3, 4, 5, 6]], ..Case::new("DualShock 4's dongle", (VENDOR_SONY, PRODUCT_SONY_DS4_DONGLE), false, dualshock) },
+        Case::new("DualShock 4's dongle", (VENDOR_SONY, PRODUCT_SONY_DS4_DONGLE), false, dualshock).has(&[0x12, 1, 2, 3, 4, 5, 6]),
         Case::new("DualShock 4's dongle, empty", (VENDOR_SONY, PRODUCT_SONY_DS4_DONGLE), false, dualshock),
-        Case { features: says(0x27, 0, 0), ..Case::new("Nacon's PS4 dongle", (VENDOR_NACON_ALT, PRODUCT_NACON_REVOLUTION_5_PRO_PS4_WIRELESS), false, nacons) },
-        Case { features: says(0x27, 1, 7), ..Case::new("PS4 guitar", (VENDOR_CRKD, 0xfff0), false, ps4_guitar) },
+        Case::new("Nacon's PS4 dongle", (VENDOR_NACON_ALT, PRODUCT_NACON_REVOLUTION_5_PRO_PS4_WIRELESS), false, nacons).has(&says(0x27, 0, 0)),
+        Case::new("PS4 guitar", (VENDOR_CRKD, 0xfff0), false, ps4_guitar).has(&says(0x27, 1, 7)),
         Case::new("DualSense, USB", (VENDOR_SONY, 0x0ce6), false, dualsense),
         Case::new("DualSense, Bluetooth", (VENDOR_SONY, 0x0ce6), true, |dice| signed(dice, 78, &[0x31])),
         Case::new("DualSense, Bluetooth, short", (VENDOR_SONY, 0x0ce6), true, |dice| anyhow(dice, 10, &[1])),
         Case::new("DualSense Edge", (VENDOR_SONY, PRODUCT_SONY_DS5_EDGE), false, dualsense),
         Case::new("Razer's PS5 dongle", (VENDOR_RAZER, PRODUCT_RAZER_WOLVERINE_V2_PRO_PS5_WIRELESS), false, dualsense),
-        Case { features: says(0x28, 1, 7), ..Case::new("PS5 guitar", (VENDOR_CRKD, 0xfff0), false, ps5_guitar) },
-        Case { features: says(0x28, 0, 0), ..Case::new("PS5 pad", (VENDOR_HORI, 0xfff0), false, dualsense) },
+        Case::new("PS5 guitar", (VENDOR_CRKD, 0xfff0), false, ps5_guitar).has(&says(0x28, 1, 7)),
+        Case::new("PS5 pad", (VENDOR_HORI, 0xfff0), false, dualsense).has(&says(0x28, 0, 0)),
+    ]
+}
+
+fn switch() -> Vec<Case> {
+    const PRO: UsbId = (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_PRO);
+    const LEFT: UsbId = (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_LEFT);
+    const RIGHT: UsbId = (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_RIGHT);
+    const GRIP: UsbId = (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP);
+    let wired: Report = |dice| anyhow(dice, 64, &[0x30]);
+    let whole: Report = |dice| anyhow(dice, 49, &[0x30]);
+    let simple: Report = |dice| around::<3>(dice, 12, &[0x3f]);
+    let input_only: Report = |dice| around::<2>(dice, 7, &[]);
+    let mut set = Case::new("Switch Pro, set by its owner", PRO, true, whole);
+    set.script.answers.push(owners(true));
+    vec![
+        Case::new("Switch Pro, USB", PRO, false, wired).says(3),
+        Case::new("Switch Pro, Bluetooth", PRO, true, whole).says(3),
+        Case::new("Switch Pro, Bluetooth, simple", PRO, true, simple).says(3),
+        set.says(3),
+        Case::new("Joy-Con, left", LEFT, true, whole).named("Joy-Con (L)").says(1),
+        Case::new("Joy-Con, left, simple", LEFT, true, simple).named("Joy-Con (L)").says(1),
+        Case::new("Joy-Con, left, upright", LEFT, true, whole).named("Joy-Con (L)").says(1).upright(),
+        Case::new("Joy-Con, left, upright, simple", LEFT, true, simple).named("Joy-Con (L)").says(1).upright(),
+        Case::new("Joy-Con, right", RIGHT, true, whole).named("Joy-Con (R)").says(2),
+        Case::new("Joy-Con, right, simple", RIGHT, true, simple).named("Joy-Con (R)").says(2),
+        Case::new("Joy-Con, right, upright", RIGHT, true, whole).named("Joy-Con (R)").says(2).upright(),
+        Case::new("Joy-Con, right, upright, simple", RIGHT, true, simple).named("Joy-Con (R)").says(2).upright(),
+        Case::new("Joy-Con grip, left", GRIP, false, wired).interface(1).says(1),
+        Case::new("Joy-Con grip, right", GRIP, false, wired).interface(0).says(2),
+        Case::new("Famicom, first", RIGHT, true, whole).named("HVC Controller (1)").says(7),
+        Case::new("Famicom, second", RIGHT, true, whole).named("HVC Controller (2)").says(8),
+        Case::new("NES", RIGHT, true, whole).named("NES Controller (R)").says(10),
+        Case::new("SNES", (VENDOR_NINTENDO, PRODUCT_NINTENDO_SNES_CONTROLLER), true, whole).says(11),
+        Case::new("SNES, simple", (VENDOR_NINTENDO, PRODUCT_NINTENDO_SNES_CONTROLLER), true, simple).says(11),
+        Case::new("Nintendo 64, Bluetooth", (VENDOR_NINTENDO, PRODUCT_NINTENDO_N64_CONTROLLER), true, whole).says(12),
+        Case::new("Nintendo 64, USB", (VENDOR_NINTENDO, PRODUCT_NINTENDO_N64_CONTROLLER), false, wired).says(3),
+        Case::new("Genesis", (VENDOR_NINTENDO, PRODUCT_NINTENDO_SEGA_GENESIS_CONTROLLER), true, whole).says(13),
+        Case::new("PDP's for Switch", (0x0e6f, 0x0180), false, input_only),
+        Case::new("PowerA's GameCube style", (0x20d6, 0xa711), false, input_only),
+    ]
+}
+
+fn others() -> Vec<Case> {
+    const SHIELD: [UsbId; 2] = [(VENDOR_NVIDIA, PRODUCT_NVIDIA_SHIELD_CONTROLLER_V103), (VENDOR_NVIDIA, PRODUCT_NVIDIA_SHIELD_CONTROLLER_V104)];
+    let whole_8bitdo: Report = |dice| around::<1>(dice, 34, &[4]);
+    let address_8bitdo = [6, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0xaa];
+    let eight_bit_do = |what, product, report| Case::new(what, (VENDOR_8BITDO, product), false, report).has(&address_8bitdo);
+    vec![
+        Case::new("Stadia", (VENDOR_GOOGLE, PRODUCT_GOOGLE_STADIA_CONTROLLER), false, |dice| {
+            let mut report = around::<1>(dice, 11, &[3]);
+            // (Its sticks go from 1.)
+            report[4..8].iter_mut().for_each(|place| *place = (*place).max(1));
+            report
+        }),
+        Case::new("Luna, USB", (VENDOR_AMAZON, PRODUCT_AMAZON_LUNA_CONTROLLER), false, |dice| around::<3>(dice, 10, &[])),
+        Case::new("Luna, Bluetooth", (BLUETOOTH_VENDOR_AMAZON, BLUETOOTH_PRODUCT_LUNA_CONTROLLER), true, |dice| match dice.roll() % 8 {
+            0 | 1 => anyhow(dice, 2, &[2]),
+            2 => anyhow(dice, 2, &[4]),
+            _ => around::<13>(dice, 17, &[1]),
+        }),
+        Case::new("SHIELD, first", SHIELD[0], false, |dice| match dice.roll() % 4 {
+            0 => anyhow(dice, 8, &[2]),
+            _ => around::<3>(dice, 16, &[1]),
+        }),
+        Case::new("SHIELD, second", SHIELD[1], false, |dice| around::<2>(dice, 25, &[1])),
+        Case::new("HORI's for Steam, USB", (VENDOR_HORI, PRODUCT_HORI_STEAM_CONTROLLER), false, |dice| around::<5>(dice, 64, &[7])),
+        Case::new("HORI's for Steam, Bluetooth", (VENDOR_HORI, PRODUCT_HORI_STEAM_CONTROLLER_BT), true, |dice| around::<5>(dice, 20, &[0])),
+        Case::new("ZUIKI's Mascon", (VENDOR_ZUIKI, PRODUCT_ZUIKI_MASCON_PRO), false, |dice| around::<2>(dice, 8, &[])),
+        Case::new("ZUIKI's Evotop, Bluetooth", (VENDOR_ZUIKI, PRODUCT_ZUIKI_EVOTOP_PC_BT), true, |dice| {
+            let mut report = around::<13>(dice, 17, &[]);
+            // (Its triggers have ten bits.)
+            [10, 12].into_iter().for_each(|high| report[high] &= 3);
+            report
+        }),
+        eight_bit_do("8BitDo SN30 Pro", PRODUCT_8BITDO_SN30_PRO, whole_8bitdo),
+        Case::new("8BitDo SN30 Pro, old", (VENDOR_8BITDO, PRODUCT_8BITDO_SN30_PRO), false, |dice| around::<2>(dice, 9, &[])),
+        eight_bit_do("8BitDo Pro 2", PRODUCT_8BITDO_PRO_2, whole_8bitdo),
+        eight_bit_do("8BitDo Pro 3", PRODUCT_8BITDO_PRO_3, whole_8bitdo),
+        Case::new("8BitDo Ultimate 2", (VENDOR_8BITDO, PRODUCT_8BITDO_ULTIMATE2_WIRELESS), false, whole_8bitdo),
+        Case::new("8BitDo Ultimate 3", (VENDOR_8BITDO, PRODUCT_8BITDO_ULTIMATE3), false, whole_8bitdo),
+        Case::new("Xbox 360, wired", (VENDOR_ASTRO, PRODUCT_ASTRO_C40_XBOX360), false, |dice| anyhow(dice, 20, &[0, 20])),
+        Case::new("Xbox 360, receiver", (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRELESS_RECEIVER), false, |dice| match dice.roll() % 16 {
+            0 => vec![8, if dice.roll() % 4 == 0 { 0 } else { 0x80 }],
+            _ => anyhow(dice, 29, &[0]),
+        }),
     ]
 }
 
@@ -143,10 +259,6 @@ struct Oracle {
     child: Child,
     ask: ChildStdin,
     answers: Lines<BufReader<ChildStdout>>,
-}
-
-fn hex(kind: char, report: &[u8]) -> String {
-    std::iter::once(kind.to_string()).chain(report.iter().map(|byte| format!("{byte:02x}"))).collect()
 }
 
 impl Oracle {
@@ -157,8 +269,11 @@ impl Oracle {
             .arg(u8::from(info.bluetooth).to_string())
             .args([info.usage.0, info.usage.1].map(|usage| format!("{usage:x}")))
             .args([&info.serial, &info.maker, &info.product])
-            .args(case.features.iter().map(|report| hex('f', report)))
-            .args(first.iter().map(|report| hex('r', report)))
+            .arg(info.interface.map_or("-1".into(), |interface| interface.to_string()))
+            .args(case.script.features.values().map(|report| format!("f{}", hex(report))))
+            .args(case.script.answers.iter().map(|(asked, said)| format!("a{asked}={}", hex(said))))
+            .args(first.iter().map(|report| format!("r{}", hex(report))))
+            .env("SDL_JOYSTICK_HIDAPI_VERTICAL_JOY_CONS", u8::from(case.upright).to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -182,38 +297,14 @@ impl Oracle {
     }
 }
 
-/// The controller as this library reads it.
-struct Ours {
-    driver: Box<dyn Driver>,
-    device: Scripted,
-    pad: Option<Pad>,
-    /// For how long it has said nothing.
-    silent: Duration,
-}
-
-impl Ours {
-    /// Go on as [`Reader::read`] does: time passes, with a report or without.
-    fn step(&mut self, passed: Duration, report: Option<&[u8]>) {
-        self.silent += passed;
-        let mut change = report.and_then(|report| self.driver.report(report));
-        if change.is_some() {
-            self.silent = Duration::ZERO;
-        } else if self.silent >= QUIET {
-            self.silent = Duration::ZERO;
-            change = self.driver.quiet(&mut self.device);
-        }
-        match change {
-            Some(Change::Holds(pad)) => self.pad = Some(pad),
-            Some(Change::Away) => self.pad = None,
-            None => {}
-        }
+/// The buttons and axes this library has.
+fn holds(bench: &Bench, upright: bool) -> Option<(Vec<Button>, [i32; 6])> {
+    let mut pad = bench.pad?;
+    if let (Some((_, Some(half))), false) = (&bench.found, upright) {
+        pad = half.sideways(&pad);
     }
-
-    fn holds(&self) -> Option<(Vec<Button>, [i32; 6])> {
-        let pad = self.pad.as_ref()?;
-        let held = BUTTONS.into_iter().filter(|button| pad.held(*button)).collect();
-        Some((held, AXES.map(|axis: Axis| (pad.axis(axis) * 32767.0).round() as i32)))
-    }
+    let held = BUTTONS.into_iter().filter(|button| pad.held(*button)).collect();
+    Some((held, AXES.map(|axis| (pad.axis(axis) * 32767.0).round() as i32)))
 }
 
 #[test]
@@ -221,18 +312,13 @@ impl Ours {
 fn against_sdl() {
     let program = std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program tools/against-sdl/build.sh made");
     let mut failed = false;
-    for case in cases() {
+    for case in [playstation(), switch(), others()].into_iter().flatten() {
         let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
-        let first: Vec<Vec<u8>> = case.first.then(|| (case.report)(&mut dice)).into_iter().collect();
+        let first = [(case.report)(&mut dice)];
         let mut oracle = Oracle::new(&program, &case, &first);
-
-        let features = case.features.iter().map(|report| (report[0], report.clone())).collect();
-        let mut device = Scripted { reports: first.into(), features, ..Scripted::default() };
-        let pad_type = devices::pad_type(case.info.id, Some(&case.info.name()), false);
-        let opened = DRIVERS.iter().filter(|kind| (kind.may_be)(&case.info, pad_type)).find_map(|kind| (kind.open)(&case.info, pad_type, &mut device));
-        let Opened { driver, here, .. } = opened.unwrap_or_else(|| panic!("{}: no driver", case.what));
-        // (SDL takes a controller for silent till its first report.)
-        let mut ours = Ours { driver, device, pad: here.then(Pad::default), silent: QUIET };
+        let Case { what, info, script, upright, report } = case;
+        let mut bench = Bench::new(info, script, &first);
+        assert!(bench.found.is_some(), "{what}: no driver");
 
         let (mut compared, mut differ) = (0, Vec::new());
         // How many steps SDL has had its gamepad for, and where each axis started if it has hardly moved since.
@@ -249,12 +335,13 @@ fn against_sdl() {
                     compared += 1;
                     held == our_held
                         && axes.iter().zip(our_axes).zip(&mut start).all(|((sdl, ours), start)| {
-                            // (SDL leaves an axis where it started till it has moved some way from there.)
+                            // (SDL leaves an axis where it started till it has moved some way from there, and what it
+                            // cuts off here is rounded.)
                             let still = *start.get_or_insert(*sdl) == *sdl;
                             if !still {
                                 *start = Some(i32::MAX);
                             }
-                            sdl.abs_diff(*ours) <= if still { 32767 / 80 + 1 } else { 1 }
+                            sdl.abs_diff(*ours) <= if still { 32767 / 80 + 2 } else { 2 }
                         })
                 }
                 (None, None) => true,
@@ -264,25 +351,21 @@ fn against_sdl() {
                 differ.push(format!("  {step}\n    SDL  {sdl:?}\n    ours {ours:?}"));
             }
         };
-        let sdl = oracle.answer();
-        match ours.device.reports.pop_front() {
-            Some(report) => ours.step(Duration::ZERO, Some(&report)),
-            None => ours.step(Duration::ZERO, None),
-        }
-        compare("at first".into(), sdl, ours.holds());
+        compare("at first".into(), oracle.answer(), holds(&bench, upright));
         for round in 0..2000 {
             let (step, sdl) = if round % 100 == 99 {
                 // It says nothing for longer than a controller does.
-                ours.step(Duration::from_millis(600), None);
+                bench.wait(Duration::from_millis(600));
                 ("quiet".into(), oracle.ask("w600"))
             } else {
-                let report = (case.report)(&mut dice);
-                ours.step(Duration::from_millis(300), Some(&report));
-                (hex('r', &report), oracle.ask(&hex('r', &report)))
+                let step = report(&mut dice);
+                bench.wait(Duration::from_millis(300));
+                bench.says(&step);
+                (hex(&step), oracle.ask(&format!("r{}", hex(&step))))
             };
-            compare(format!("{round}: {step}"), sdl, ours.holds());
+            compare(format!("{round}: {step}"), sdl, holds(&bench, upright));
         }
-        println!("{}: {compared} states compared, {} of 2001 steps differ", case.what, differ.len());
+        println!("{what}: {compared} states compared, {} of 2001 steps differ", differ.len());
         differ.iter().take(3).for_each(|step| println!("{step}"));
         failed |= !differ.is_empty();
         drop(oracle.ask);
