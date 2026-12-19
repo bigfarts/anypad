@@ -23,6 +23,9 @@ pub(in crate::platform::desktop) trait Device {
     /// Ask for a feature report, of `length` bytes at most with its number.
     fn feature(&mut self, number: u8, length: usize) -> io::Result<Vec<u8>>;
 
+    /// Send a feature report, whose first byte is its number.
+    fn set_feature(&mut self, report: &[u8]) -> io::Result<()>;
+
     /// The time, which the tests' device has its own.
     fn now(&self) -> Instant {
         Instant::now()
@@ -103,6 +106,11 @@ impl Controller {
     /// Ask for a feature report, of `length` bytes at most with its number.
     pub fn feature(&mut self, number: u8, length: usize) -> io::Result<Vec<u8>> {
         self.device.feature(number, length)
+    }
+
+    /// Send a feature report, whose first byte is its number.
+    pub fn set_feature(&mut self, report: &[u8]) -> io::Result<()> {
+        self.device.set_feature(report)
     }
 
     /// This driver is the one for the controller. `serial` is the number it says is its own however it is attached, if
@@ -266,6 +274,10 @@ pub(super) mod bench {
             self.script.features.get(&number).cloned().ok_or_else(|| io::ErrorKind::Unsupported.into())
         }
 
+        fn set_feature(&mut self, _report: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+
         fn now(&self) -> Instant {
             self.now
         }
@@ -375,6 +387,9 @@ mod tests {
             }
             fn feature(&mut self, _: u8, _: usize) -> io::Result<Vec<u8>> {
                 Err(io::ErrorKind::Unsupported.into())
+            }
+            fn set_feature(&mut self, _: &[u8]) -> io::Result<()> {
+                Ok(())
             }
         }
         let (reader, sent, wanting) = Reader::new(Steam::default());

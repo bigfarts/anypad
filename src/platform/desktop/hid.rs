@@ -6,8 +6,10 @@ mod against_sdl;
 mod controller;
 mod plain;
 mod playstation;
+mod playstation3;
 mod switch;
 mod xbox360;
+mod xbox_one;
 
 pub(super) use controller::{Device, News, Reader, Sent};
 pub(super) use switch::Half;
@@ -20,9 +22,11 @@ use controller::{Controller, Gone};
 use std::time::Duration;
 
 /// Every kind of controller with a driver, in the order they are asked.
-const DRIVERS: [&Kind; 11] = [
+const DRIVERS: [&Kind; 14] = [
     &plain::LUNA,
     &plain::SHIELD,
+    &playstation3::DUALSHOCK_3,
+    &playstation3::OTHERS,
     &playstation::DUALSHOCK_4,
     &playstation::DUALSENSE,
     &plain::STADIA,
@@ -30,6 +34,7 @@ const DRIVERS: [&Kind; 11] = [
     &switch::SWITCH,
     &xbox360::WIRED,
     &xbox360::WIRELESS,
+    &xbox_one::BLUETOOTH,
     &plain::EIGHT_BIT_DO,
     &plain::ZUIKI,
 ];

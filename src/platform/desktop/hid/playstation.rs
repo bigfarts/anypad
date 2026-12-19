@@ -21,7 +21,7 @@ pub(super) const DUALSENSE: Kind = Kind {
 };
 
 /// Whether a device nothing is known of may be asked if it is a PlayStation's. Not just any: some lock up.
-fn may_say_so(id: UsbId, pad_type: PadType) -> bool {
+pub(super) fn may_say_so(id: UsbId, pad_type: PadType) -> bool {
     let asked = match id.0 {
         VENDOR_CRKD | VENDOR_DRAGONRISE | VENDOR_CORSAIR | VENDOR_HORI | VENDOR_MADCATZ | VENDOR_MAYFLASH | VENDOR_NACON
         | VENDOR_NACON_ALT | VENDOR_PDP | VENDOR_POWERA | VENDOR_POWERA_ALT | VENDOR_QANBA | VENDOR_RED_OCTANE_GAMES

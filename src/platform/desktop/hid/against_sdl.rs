@@ -64,13 +64,15 @@ struct Case {
     script: Script,
     /// Whether it is a Joy-Con held as one of a pair.
     upright: bool,
+    /// How far its triggers may be from SDL's, in 32767ths.
+    triggers: u32,
     report: Report,
 }
 
 impl Case {
     fn new(what: &'static str, id: UsbId, bluetooth: bool, report: Report) -> Case {
         let info = Info { id, bluetooth, version: 0x100, usage: (1, 5), product: "Controller".into(), ..Info::default() };
-        Case { what, info, script: Script::default(), upright: false, report }
+        Case { what, info, script: Script::default(), upright: false, triggers: 2, report }
     }
 
     fn named(mut self, name: &str) -> Case {
@@ -209,6 +211,56 @@ fn switch() -> Vec<Case> {
     ]
 }
 
+fn playstation_3() -> Vec<Case> {
+    const DUALSHOCK: UsbId = (VENDOR_SONY, PRODUCT_SONY_DS3);
+    const CHILLSTREAM: UsbId = (VENDOR_LOGITECH, PRODUCT_LOGITECH_CHILLSTREAM);
+    const CYBORG: UsbId = (VENDOR_SAITEK, PRODUCT_SAITEK_CYBORG_V3);
+    let sonys: Report = |dice| anyhow(dice, 49, &[1]);
+    let others: Report = |dice| around::<2>(dice, 27, &[]);
+    let usb = |case: Case| case.has(&[0xf2; 17]).has(&[0xf5; 8]);
+    let says = [3, 0, 0x26, 0, 0, 0, 0, 0];
+    vec![
+        usb(Case::new("DualShock 3, USB", DUALSHOCK, false, sonys)),
+        Case::new("DualShock 3, Bluetooth", DUALSHOCK, true, sonys),
+        usb(Case::new("PlayStation 2's converter", (VENDOR_SHANWAN, PRODUCT_SHANWAN_DS3), false, |dice| around::<4>(dice, 7, &[]))),
+        Case::new("PS3 pad", (VENDOR_HORI, 0xfff0), false, others).has(&says),
+        Case::new("PS3 pad, its reports not numbered", (VENDOR_HORI, 0xfff0), false, others).has(&[0, 0, 0x26, 0, 0, 0, 0, 0, 0]),
+        Case::new("Saitek's Cyborg", CYBORG, false, others).has(&says),
+        Case::new("Logitech's ChillStream", CHILLSTREAM, false, |dice| around::<1>(dice, 18, &[])),
+    ]
+}
+
+fn xbox_one() -> Vec<Case> {
+    /// A state report, or now and then another.
+    fn report<const LENGTH: usize>(dice: &mut Dice) -> Vec<u8> {
+        let mut report = anyhow(dice, LENGTH, &[1]);
+        // (Its triggers have ten bits.)
+        [10, 12].into_iter().for_each(|high| report[high] &= 3);
+        // (Any profile but the first has the paddles.)
+        [35, 19, 17].into_iter().find(|at| LENGTH > 17 && *at < LENGTH - usize::from(LENGTH == 20)).into_iter().for_each(|at| report[at] &= 1);
+        report
+    }
+    fn guide_apart<const LENGTH: usize>(dice: &mut Dice) -> Vec<u8> {
+        match dice.roll() % 8 {
+            0 => anyhow(dice, 2, &[2]),
+            1 => anyhow(dice, 2, &[4]),
+            _ => report::<LENGTH>(dice),
+        }
+    }
+    // (SDL takes its triggers' ten bits for 1024ths, all but the last.)
+    let case = |what, product, report| Case { triggers: 32, ..Case::new(what, (VENDOR_MICROSOFT, product), true, report) };
+    vec![
+        case("Xbox One S, first", PRODUCT_XBOX_ONE_S_REV1_BLUETOOTH, guide_apart::<16>),
+        case("Xbox One S", PRODUCT_XBOX_ONE_S_REV2_BLUETOOTH, report::<17>),
+        case("Xbox One S, guide apart", PRODUCT_XBOX_ONE_S_REV2_BLUETOOTH, guide_apart::<17>),
+        case("Xbox One S, low energy", PRODUCT_XBOX_ONE_S_REV2_BLE, report::<17>),
+        case("Xbox Series X", PRODUCT_XBOX_SERIES_X_BLE, report::<17>),
+        case("Xbox Elite 2, first", PRODUCT_XBOX_ONE_ELITE_SERIES_2_BLUETOOTH, report::<55>),
+        case("Xbox Elite 2, second", PRODUCT_XBOX_ONE_ELITE_SERIES_2_BLUETOOTH, report::<39>),
+        case("Xbox Elite 2, third", PRODUCT_XBOX_ONE_ELITE_SERIES_2_BLE, report::<20>),
+    ]
+}
+
 fn others() -> Vec<Case> {
     const SHIELD: [UsbId; 2] = [(VENDOR_NVIDIA, PRODUCT_NVIDIA_SHIELD_CONTROLLER_V103), (VENDOR_NVIDIA, PRODUCT_NVIDIA_SHIELD_CONTROLLER_V104)];
     let whole_8bitdo: Report = |dice| around::<1>(dice, 34, &[4]);
@@ -312,11 +364,11 @@ fn holds(bench: &Bench, upright: bool) -> Option<(Vec<Button>, [i32; 6])> {
 fn against_sdl() {
     let program = std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program tools/against-sdl/build.sh made");
     let mut failed = false;
-    for case in [playstation(), switch(), others()].into_iter().flatten() {
+    for case in [playstation(), playstation_3(), switch(), xbox_one(), others()].into_iter().flatten() {
         let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
         let first = [(case.report)(&mut dice)];
         let mut oracle = Oracle::new(&program, &case, &first);
-        let Case { what, info, script, upright, report } = case;
+        let Case { what, info, script, upright, triggers, report } = case;
         let mut bench = Bench::new(info, script, &first);
         assert!(bench.found.is_some(), "{what}: no driver");
 
@@ -334,14 +386,14 @@ fn against_sdl() {
                 (Some((held, axes)), Some((our_held, our_axes))) => {
                     compared += 1;
                     held == our_held
-                        && axes.iter().zip(our_axes).zip(&mut start).all(|((sdl, ours), start)| {
+                        && axes.iter().zip(our_axes).zip(&mut start).zip([2, 2, 2, 2, triggers, triggers]).all(|(((sdl, ours), start), near)| {
                             // (SDL leaves an axis where it started till it has moved some way from there, and what it
                             // cuts off here is rounded.)
                             let still = *start.get_or_insert(*sdl) == *sdl;
                             if !still {
                                 *start = Some(i32::MAX);
                             }
-                            sdl.abs_diff(*ours) <= if still { 32767 / 80 + 2 } else { 2 }
+                            sdl.abs_diff(*ours) <= if still { 32767 / 80 + near } else { near }
                         })
                 }
                 (None, None) => true,

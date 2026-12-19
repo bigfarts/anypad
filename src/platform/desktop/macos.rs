@@ -151,6 +151,14 @@ impl Opened {
         Ok(opened)
     }
 
+    fn send(&self, kind: IOHIDReportType, report: &[u8]) -> io::Result<()> {
+        let Some((&number, rest)) = report.split_first() else { return Err(io::ErrorKind::InvalidInput.into()) };
+        // (A 0 is there for a device that doesn't number its reports, and isn't sent.)
+        let sent = if number == 0 { rest } else { report };
+        // SAFETY: as many bytes as it says, which IOKit only reads.
+        check(unsafe { self.device.set_report(kind, number.into(), NonNull::from(sent).cast(), sent.len() as isize) })
+    }
+
     /// Have IOKit fill the inbox, or stop it.
     fn listen(&self, on: bool) {
         let buffer = NonNull::from(&*self.buffer).cast::<u8>();
@@ -213,11 +221,11 @@ impl Device for Opened {
     }
 
     fn write(&mut self, report: &[u8]) -> io::Result<()> {
-        let Some((&number, rest)) = report.split_first() else { return Err(io::ErrorKind::InvalidInput.into()) };
-        // (A 0 is there for a device that doesn't number its reports, and isn't sent.)
-        let sent = if number == 0 { rest } else { report };
-        // SAFETY: as many bytes as it says, which IOKit only reads.
-        check(unsafe { self.device.set_report(IOHIDReportType::Output, number.into(), NonNull::from(sent).cast(), sent.len() as isize) })
+        self.send(IOHIDReportType::Output, report)
+    }
+
+    fn set_feature(&mut self, report: &[u8]) -> io::Result<()> {
+        self.send(IOHIDReportType::Feature, report)
     }
 
     fn feature(&mut self, number: u8, length: usize) -> io::Result<Vec<u8>> {

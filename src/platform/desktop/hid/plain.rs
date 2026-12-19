@@ -88,7 +88,12 @@ fn insist(controller: &mut Controller, number: u8) -> Result<Option<Vec<u8>>, Go
 type Read = fn(&mut Pad, &[u8]) -> Option<()>;
 
 /// Read a controller for as long as it is there, `first` being what it has said already.
-fn run(controller: &mut Controller, serial: Option<String>, first: Option<Vec<u8>>, read: Read) -> Result<(), Gone> {
+pub(super) fn run(
+    controller: &mut Controller,
+    serial: Option<String>,
+    first: Option<Vec<u8>>,
+    mut read: impl FnMut(&mut Pad, &[u8]) -> Option<()>,
+) -> Result<(), Gone> {
     let mut pad = Pad::default();
     if let Some(first) = first {
         read(&mut pad, &first);
@@ -106,14 +111,14 @@ fn resting(at: u8, rest: u8) -> f32 {
 }
 
 /// Triggers that say where they are in two bytes, up to `most`.
-fn wide_triggers(pad: &mut Pad, places: [[u8; 2]; 2], most: u16) {
+pub(super) fn wide_triggers(pad: &mut Pad, places: [[u8; 2]; 2], most: u16) {
     for (axis, place) in [Axis::TriggerLeft, Axis::TriggerRight].into_iter().zip(places) {
         pad.set_axis(axis, f32::from(u16::from_le_bytes(place)) / f32::from(most));
     }
 }
 
 /// A stick's two-byte number, whose middle is half of all.
-fn wide(number: [u8; 2]) -> f32 {
+pub(super) fn wide(number: [u8; 2]) -> f32 {
     place(i32::from(u16::from_le_bytes(number)) - 0x8000)
 }
 
