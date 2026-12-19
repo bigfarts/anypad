@@ -4,6 +4,7 @@
 //! that read the real ones too would have every press twice.
 
 use super::devices::UsbId;
+use super::mapping::Mapping;
 
 #[derive(Debug, Default)]
 pub(super) struct Steam {
@@ -13,6 +14,8 @@ pub(super) struct Steam {
     pub taken: Vec<UsbId>,
     /// The only ones it leaves to this game, if it says so.
     pub left: Vec<UsbId>,
+    /// Its players' own mappings.
+    pub mappings: Vec<Mapping>,
 }
 
 impl Steam {
@@ -26,6 +29,7 @@ impl Steam {
             gives_its_own: value("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD").is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "" | "0" | "false")),
             taken: devices("SDL_GAMECONTROLLER_IGNORE_DEVICES"),
             left: devices("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"),
+            mappings: value("SDL_GAMECONTROLLERCONFIG").iter().flat_map(|all| all.lines()).filter_map(Mapping::parse).collect(),
         }
     }
 
@@ -51,11 +55,13 @@ mod tests {
             let value = match name {
                 "SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD" => "1",
                 "SDL_GAMECONTROLLER_IGNORE_DEVICES" => "0x054c/0x0ce6, 0x28DE/0x1102,nothing",
+                "SDL_GAMECONTROLLERCONFIG" => "030000004c050000e60c000011010000,A Pad,a:b0,\n\n030000004c050000c405000011010000,Another,a:b1,",
                 _ => return None,
             };
             Some(value.into())
         });
         assert!(steam.gives_its_own);
+        assert_eq!(steam.mappings.len(), 2);
         assert_eq!(steam.taken, [(0x054c, 0x0ce6), (0x28de, 0x1102)]);
         assert!(steam.has_taken((0x28de, 0x1102)) && !steam.has_taken((0x045e, 0x02ea)));
     }

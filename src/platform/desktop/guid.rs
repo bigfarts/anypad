@@ -52,6 +52,11 @@ impl Guid {
         guid
     }
 
+    /// One written out as its 32 hex digits.
+    pub const fn hex(digits: u128) -> Guid {
+        Guid(digits.to_be_bytes())
+    }
+
     /// Read from hex digits, as SDL does: a digit that is none counts as 0.
     pub fn parse(text: &str) -> Guid {
         let digit = |b: u8| (b as char).to_digit(16).unwrap_or(0) as u8;

@@ -1,4 +1,5 @@
-//! Vendors, products and usages by name: SDL 3.4.14's usb_ids.h, changed into this form by tools/import-sdl.py (LICENSE-SDL.txt).
+//! Vendors, products and usages by name. Made from SDL 3.4.14's usb_ids.h by tools/import-sdl.py (LICENSE-SDL.txt): change it there.
+
 #![allow(dead_code)]
 
 pub const VENDOR_8BITDO: u16 = 0x2dc8;

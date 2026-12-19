@@ -6,21 +6,28 @@
 
 mod devices;
 mod guid;
+#[rustfmt::skip]
 mod ids;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+mod mapping;
 mod steam;
+#[cfg(windows)]
+mod windows;
 
 use super::Backend;
 use crate::{Error, Event};
-use devices::{Devices, System};
 use steam::Steam;
 
 pub struct Gamepads {
-    devices: Devices,
+    steam: Steam,
 }
 
 impl Backend for Gamepads {
     fn open() -> Result<Self, Error> {
-        Ok(Gamepads { devices: Devices::new(System::HERE, Steam::here()) })
+        Ok(Gamepads { steam: Steam::here() })
     }
 
     fn poll(&mut self) -> Vec<Event> {
