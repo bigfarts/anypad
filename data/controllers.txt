@@ -1,0 +1,571 @@
+# Vendor, product, type and name: SDL 3.4.14's controller_list.h, changed into this form by tools/import-sdl.py (LICENSE-SDL.txt).
+0079 181a PS3Controller
+044f b315 PS3Controller
+044f d007 PS3Controller
+046d cad1 PS3Controller
+054c 0268 PS3Controller
+056e 200f PS3Controller
+056e 2013 PS3Controller
+05b8 1004 PS3Controller
+05b8 1006 PS3Controller
+06a3 f622 PS3Controller
+0738 3180 PS3Controller
+0738 3250 PS3Controller
+0738 3481 PS3Controller
+0738 8180 PS3Controller
+0738 8838 PS3Controller
+0810 0001 PS3Controller
+0810 0003 PS3Controller
+0925 0005 PS3Controller
+0925 8866 PS3Controller
+0925 8888 PS3Controller
+0e6f 0109 PS3Controller
+0e6f 011e PS3Controller
+0e6f 0128 PS3Controller
+0e6f 0214 PS3Controller
+0e6f 1314 PS3Controller
+0e6f 6302 PS3Controller
+0e8f 0008 PS3Controller
+0e8f 3075 PS3Controller
+0e8f 310d PS3Controller
+0f0d 0009 PS3Controller
+0f0d 004d PS3Controller
+0f0d 005f PS3Controller
+0f0d 006a PS3Controller
+0f0d 006e PS3Controller
+0f0d 0085 PS3Controller
+0f0d 0086 PS3Controller
+0f0d 0088 PS3Controller
+0f30 1100 PS3Controller
+11ff 3331 PS3Controller
+12ba 0100 PS3Controller
+12ba 0120 PS3Controller
+12ba 0140 PS3Controller
+12ba 0200 PS3Controller
+12ba 0210 PS3Controller
+12ba 0218 PS3Controller
+12ba 074b PS3Controller
+12ba 2330 PS3Controller
+12ba 2338 PS3Controller
+12ba 2430 PS3Controller
+12ba 2438 PS3Controller
+12ba 2530 PS3Controller
+12ba 2538 PS3Controller
+1345 1000 PS3Controller
+1345 6005 PS3Controller
+146b 5500 PS3Controller
+1a34 0836 PS3Controller
+1bad 0004 PS3Controller
+1bad 0005 PS3Controller
+1bad 3010 PS3Controller
+1bad 3110 PS3Controller
+1bad 3138 PS3Controller
+1bad 3330 PS3Controller
+1bad 3338 PS3Controller
+1bad 3430 PS3Controller
+1bad 3438 PS3Controller
+1bad 3530 PS3Controller
+1bad 3538 PS3Controller
+20bc 5500 PS3Controller
+20d6 576d PS3Controller
+20d6 ca6d PS3Controller
+2563 0523 PS3Controller
+2563 0575 PS3Controller Retro Controller
+25f0 83c3 PS3Controller
+25f0 c121 PS3Controller
+2c22 2003 PS3Controller
+2c22 2302 PS3Controller
+2c22 2502 PS3Controller
+8380 0003 PS3Controller
+8888 0308 PS3Controller
+0079 181b PS4Controller
+044f d00e PS4Controller
+054c 05c4 PS4Controller
+054c 05c5 PS4Controller
+054c 09cc PS4Controller
+054c 0ba0 PS4Controller
+0738 8250 PS4Controller
+0738 8384 PS4Controller
+0738 8480 PS4Controller
+0738 8481 PS4Controller
+0c12 0e10 PS4Controller
+0c12 0e13 PS4Controller
+0c12 0e15 PS4Controller
+0c12 0e20 PS4Controller
+0c12 0ef6 PS4Controller
+0c12 1cf6 PS4Controller
+0c12 1e10 PS4Controller
+0c12 2e18 PS4Controller
+0e6f 0203 PS4Controller
+0e6f 0207 PS4Controller
+0e6f 020a PS4Controller
+0f0d 0055 PS4Controller
+0f0d 005e PS4Controller
+0f0d 0066 PS4Controller
+0f0d 0084 PS4Controller
+0f0d 0087 PS4Controller
+0f0d 008a PS4Controller
+0f0d 009c PS4Controller
+0f0d 00a0 PS4Controller
+0f0d 00ed XInputPS4Controller
+0f0d 00ee PS4Controller
+0f0d 011c PS4Controller
+0f0d 0123 PS4Controller
+0f0d 0162 PS4Controller
+0f0d 0164 XInputPS4Controller
+11c0 4001 PS4Controller
+146b 0603 XInputPS4Controller
+146b 0604 XInputPS4Controller
+146b 0605 XInputPS4Controller
+146b 0606 XInputPS4Controller
+146b 0609 XInputPS4Controller
+146b 0d01 PS4Controller
+146b 0d02 PS4Controller
+146b 0d06 PS4Controller
+146b 0d08 PS4Controller
+146b 0d09 PS4Controller
+146b 0d10 PS4Controller
+146b 0d10 PS4Controller
+146b 0d13 PS4Controller
+146b 1103 PS4Controller
+1532 0401 PS4Controller
+1532 1000 PS4Controller
+1532 1004 PS4Controller
+1532 1007 PS4Controller
+1532 1008 PS4Controller
+1532 1009 PS4Controller
+1532 100a PS4Controller
+1532 1100 PS4Controller
+20d6 792a PS4Controller
+2c22 2000 PS4Controller
+2c22 2300 PS4Controller
+2c22 2303 XInputPS4Controller
+2c22 2500 PS4Controller
+2c22 2503 XInputPS4Controller
+3285 0d16 PS4Controller
+3285 0d17 PS4Controller
+7545 0104 PS4Controller
+9886 0024 XInputPS4Controller
+9886 0025 PS4Controller
+054c 0ce6 PS5Controller
+054c 0df2 PS5Controller
+054c 0e5f PS5Controller
+0e6f 0209 PS5Controller
+0f0d 0163 PS5Controller
+0f0d 0184 PS5Controller
+1532 100b PS5Controller
+1532 100c PS5Controller
+1532 1012 PS5Controller
+1532 1024 PS5Controller
+1532 1026 PS5Controller
+3285 0d18 PS5Controller
+3285 0d19 PS5Controller
+358a 0104 PS5Controller
+358a 0304 PS5Controller
+0079 0006 UnknownNonSteamController
+0079 18d4 XBox360Controller
+03eb ff02 XBox360Controller
+044f b326 XBox360Controller
+045e 028e XBox360Controller Xbox 360 Controller
+045e 028f XBox360Controller Xbox 360 Controller
+045e 0291 XBox360Controller Xbox 360 Wireless Controller
+045e 02a0 XBox360Controller
+045e 02a1 XBox360Controller Xbox 360 Wireless Controller
+045e 02a9 XBox360Controller Xbox 360 Wireless Controller
+045e 0719 XBox360Controller Xbox 360 Wireless Controller
+046d c21d XBox360Controller
+046d c21e XBox360Controller
+046d c21f XBox360Controller
+046d c242 XBox360Controller
+056e 2004 XBox360Controller
+0738 4716 XBox360Controller
+0738 4718 XBox360Controller
+0738 4726 XBox360Controller
+0738 4728 XBox360Controller
+0738 4736 XBox360Controller
+0738 4738 XBox360Controller
+0738 4740 XBox360Controller
+0738 b726 XBox360Controller
+0738 beef XBox360Controller
+0738 cb02 XBox360Controller
+0738 cb03 XBox360Controller
+0738 f738 XBox360Controller
+0955 7210 XBox360Controller
+0955 b400 XBox360Controller
+0b05 1b4c XBox360Controller
+0e6f 0105 XBox360Controller
+0e6f 0113 XBox360Controller PDP Xbox 360 Afterglow
+0e6f 011f XBox360Controller PDP Xbox 360 Rock Candy
+0e6f 0125 XBox360Controller PDP INJUSTICE FightStick
+0e6f 0127 XBox360Controller PDP INJUSTICE FightPad
+0e6f 0131 XBox360Controller PDP EA Soccer Controller
+0e6f 0133 XBox360Controller PDP Battlefield 4 Controller
+0e6f 0143 XBox360Controller PDP MK X Fight Stick
+0e6f 0147 XBox360Controller PDP Xbox 360 Marvel Controller
+0e6f 0201 XBox360Controller PDP Xbox 360 Controller
+0e6f 0213 XBox360Controller PDP Xbox 360 Afterglow
+0e6f 021f XBox360Controller PDP Xbox 360 Rock Candy
+0e6f 0301 XBox360Controller PDP Xbox 360 Controller
+0e6f 0313 XBox360Controller PDP Xbox 360 Afterglow
+0e6f 0314 XBox360Controller PDP Xbox 360 Afterglow
+0e6f 0401 XBox360Controller PDP Xbox 360 Controller
+0e6f 0413 XBox360Controller
+0e6f 0501 XBox360Controller
+0e6f f900 XBox360Controller
+0f0d 000a XBox360Controller
+0f0d 000c XBox360Controller
+0f0d 000d XBox360Controller
+0f0d 0016 XBox360Controller
+0f0d 001b XBox360Controller
+0f0d 008c XBox360Controller
+0f0d 00db XBox360Controller HORI Slime Controller
+0f0d 011e XBox360Controller
+1038 1430 XBox360Controller SteelSeries Stratus Duo
+1038 1431 XBox360Controller SteelSeries Stratus Duo
+1038 b360 XBox360Controller
+11c9 55f0 XBox360Controller
+12ab 0004 XBox360Controller
+12ab 0301 XBox360Controller
+12ab 0303 XBox360Controller
+1430 02a0 XBox360Controller
+1430 4748 XBox360Controller
+1430 f801 XBox360Controller
+146b 0601 XBox360Controller
+15e4 3f00 XBox360Controller
+15e4 3f0a XBox360Controller
+15e4 3f10 XBox360Controller
+162e beef XBox360Controller
+1689 fd00 XBox360Controller
+1689 fd01 XBox360Controller
+1689 fe00 XBox360Controller
+1949 041a XBox360Controller Amazon Luna Controller
+1bad 0002 XBox360Controller
+1bad 0003 XBox360Controller
+1bad f016 XBox360Controller
+1bad f018 XBox360Controller
+1bad f019 XBox360Controller
+1bad f021 XBox360Controller
+1bad f023 XBox360Controller
+1bad f025 XBox360Controller
+1bad f027 XBox360Controller
+1bad f028 XBox360Controller
+1bad f02e XBox360Controller
+1bad f036 XBox360Controller
+1bad f038 XBox360Controller
+1bad f039 XBox360Controller
+1bad f03a XBox360Controller
+1bad f03d XBox360Controller
+1bad f03e XBox360Controller
+1bad f03f XBox360Controller
+1bad f042 XBox360Controller
+1bad f080 XBox360Controller
+1bad f501 XBox360Controller
+1bad f502 XBox360Controller
+1bad f503 XBox360Controller
+1bad f504 XBox360Controller
+1bad f505 XBox360Controller
+1bad f506 XBox360Controller
+1bad f900 XBox360Controller
+1bad f901 XBox360Controller
+1bad f902 XBox360Controller
+1bad f903 XBox360Controller
+1bad f904 XBox360Controller
+1bad f906 XBox360Controller
+1bad fa01 XBox360Controller
+1bad fd00 XBox360Controller
+1bad fd01 XBox360Controller
+24c6 5000 XBox360Controller
+24c6 5300 XBox360Controller
+24c6 5303 XBox360Controller
+24c6 530a XBox360Controller
+24c6 531a XBox360Controller
+24c6 5397 XBox360Controller
+24c6 5500 XBox360Controller
+24c6 5501 XBox360Controller
+24c6 5502 XBox360Controller
+24c6 5503 XBox360Controller
+24c6 5506 XBox360Controller
+24c6 550d XBox360Controller
+24c6 550e XBox360Controller
+24c6 5508 XBox360Controller
+24c6 5510 XBox360Controller
+24c6 5b00 XBox360Controller
+24c6 5b02 XBox360Controller
+24c6 5b03 XBox360Controller
+24c6 5d04 XBox360Controller
+24c6 fafa XBox360Controller
+24c6 fafb XBox360Controller
+24c6 fafc XBox360Controller
+24c6 fafd XBox360Controller
+3537 103e XBox360Controller Gamesir Xbox Controller
+24c6 fafe XBox360Controller
+03f0 0495 XBoxOneController
+044f d012 XBoxOneController
+045e 02d1 XBoxOneController Xbox One Controller
+045e 02dd XBoxOneController Xbox One Controller
+045e 02e0 XBoxOneController Xbox One S Controller
+045e 02e3 XBoxOneController Xbox One Elite Controller
+045e 02ea XBoxOneController Xbox One S Controller
+045e 02fd XBoxOneController Xbox One S Controller
+045e 02ff XBoxOneController Xbox One Controller
+045e 0b00 XBoxOneController Xbox One Elite 2 Controller
+045e 0b05 XBoxOneController Xbox One Elite 2 Controller
+045e 0b0a XBoxOneController Xbox Adaptive Controller
+045e 0b0c XBoxOneController Xbox Adaptive Controller
+045e 0b12 XBoxOneController Xbox Series X Controller
+045e 0b13 XBoxOneController Xbox Series X Controller
+045e 0b20 XBoxOneController Xbox One S Controller
+045e 0b21 XBoxOneController Xbox Adaptive Controller
+045e 0b22 XBoxOneController Xbox One Elite 2 Controller
+0738 4a01 XBoxOneController
+0e6f 0139 XBoxOneController PDP Xbox One Afterglow
+0e6f 013b XBoxOneController PDP Xbox One Face-Off Controller
+0e6f 013a XBoxOneController
+0e6f 0145 XBoxOneController PDP MK X Fight Pad
+0e6f 0146 XBoxOneController PDP Xbox One Rock Candy
+0e6f 015b XBoxOneController PDP Fallout 4 Vault Boy Controller
+0e6f 015c XBoxOneController PDP Xbox One @Play Controller
+0e6f 015d XBoxOneController PDP Mirror's Edge Controller
+0e6f 015f XBoxOneController PDP Metallic Controller
+0e6f 0160 XBoxOneController PDP NFL Face-Off Controller
+0e6f 0161 XBoxOneController PDP Xbox One Camo
+0e6f 0162 XBoxOneController PDP Xbox One Controller
+0e6f 0163 XBoxOneController PDP Deliverer of Truth
+0e6f 0164 XBoxOneController PDP Battlefield 1 Controller
+0e6f 0165 XBoxOneController PDP Titanfall 2 Controller
+0e6f 0166 XBoxOneController PDP Mass Effect: Andromeda Controller
+0e6f 0167 XBoxOneController PDP Halo Wars 2 Face-Off Controller
+0e6f 0205 XBoxOneController PDP Victrix Pro Fight Stick
+0e6f 0206 XBoxOneController PDP Mortal Kombat Controller
+0e6f 0246 XBoxOneController PDP Xbox One Rock Candy
+0e6f 0261 XBoxOneController PDP Xbox One Camo
+0e6f 0262 XBoxOneController PDP Xbox One Controller
+0e6f 02a0 XBoxOneController PDP Xbox One Midnight Blue
+0e6f 02a1 XBoxOneController PDP Xbox One Verdant Green
+0e6f 02a2 XBoxOneController PDP Xbox One Crimson Red
+0e6f 02a3 XBoxOneController PDP Xbox One Arctic White
+0e6f 02a4 XBoxOneController PDP Xbox One Phantom Black
+0e6f 02a5 XBoxOneController PDP Xbox One Ghost White
+0e6f 02a6 XBoxOneController PDP Xbox One Revenant Blue
+0e6f 02a7 XBoxOneController PDP Xbox One Raven Black
+0e6f 02a8 XBoxOneController PDP Xbox One Arctic White
+0e6f 02a9 XBoxOneController PDP Xbox One Midnight Blue
+0e6f 02aa XBoxOneController PDP Xbox One Verdant Green
+0e6f 02ab XBoxOneController PDP Xbox One Crimson Red
+0e6f 02ac XBoxOneController PDP Xbox One Ember Orange
+0e6f 02ad XBoxOneController PDP Xbox One Phantom Black
+0e6f 02ae XBoxOneController PDP Xbox One Ghost White
+0e6f 02af XBoxOneController PDP Xbox One Revenant Blue
+0e6f 02b0 XBoxOneController PDP Xbox One Raven Black
+0e6f 02b1 XBoxOneController PDP Xbox One Arctic White
+0e6f 02b3 XBoxOneController PDP Xbox One Afterglow
+0e6f 02b5 XBoxOneController PDP Xbox One GAMEware Controller
+0e6f 02b6 XBoxOneController
+0e6f 02bd XBoxOneController PDP Xbox One Royal Purple
+0e6f 02be XBoxOneController PDP Xbox One Raven Black
+0e6f 02bf XBoxOneController PDP Xbox One Midnight Blue
+0e6f 02c0 XBoxOneController PDP Xbox One Phantom Black
+0e6f 02c1 XBoxOneController PDP Xbox One Ghost White
+0e6f 02c2 XBoxOneController PDP Xbox One Revenant Blue
+0e6f 02c3 XBoxOneController PDP Xbox One Verdant Green
+0e6f 02c4 XBoxOneController PDP Xbox One Ember Orange
+0e6f 02c5 XBoxOneController PDP Xbox One Royal Purple
+0e6f 02c6 XBoxOneController PDP Xbox One Crimson Red
+0e6f 02c7 XBoxOneController PDP Xbox One Arctic White
+0e6f 02c8 XBoxOneController PDP Kingdom Hearts Controller
+0e6f 02c9 XBoxOneController PDP Xbox One Phantasm Red
+0e6f 02ca XBoxOneController PDP Xbox One Specter Violet
+0e6f 02cb XBoxOneController PDP Xbox One Specter Violet
+0e6f 02cd XBoxOneController PDP Xbox One Blu-merang
+0e6f 02ce XBoxOneController PDP Xbox One Cranblast
+0e6f 02cf XBoxOneController PDP Xbox One Aqualime
+0e6f 02d5 XBoxOneController PDP Xbox One Red Camo
+0e6f 0346 XBoxOneController PDP Xbox One RC Gamepad
+0e6f 0446 XBoxOneController PDP Xbox One RC Gamepad
+0e6f 02da XBoxOneController PDP Xbox Series X Afterglow
+0e6f 02d6 XBoxOneController Victrix Gambit Tournament Controller
+0e6f 02d9 XBoxOneController PDP Xbox Series X Midnight Blue
+0f0d 0063 XBoxOneController
+0f0d 0067 XBoxOneController
+0f0d 0078 XBoxOneController
+0f0d 00c5 XBoxOneController
+0f0d 0150 XBoxOneController
+10f5 7009 XBoxOneController
+10f5 7013 XBoxOneController
+1532 0a00 XBoxOneController
+1532 0a03 XBoxOneController
+1532 0a14 XBoxOneController
+1532 0a15 XBoxOneController
+20d6 2001 XBoxOneController PowerA Xbox Series X Controller
+20d6 2002 XBoxOneController PowerA Xbox Series X Controller
+20d6 2003 XBoxOneController PowerA Xbox Series X Controller
+20d6 2004 XBoxOneController PowerA Xbox Series X Controller
+20d6 2005 XBoxOneController PowerA Xbox Series X Controller
+20d6 2006 XBoxOneController PowerA Xbox Series X Controller
+20d6 2009 XBoxOneController PowerA Xbox Series X Controller
+20d6 200a XBoxOneController PowerA Xbox Series X Controller
+20d6 200b XBoxOneController PowerA Xbox Series X Controller
+20d6 200c XBoxOneController PowerA Xbox Series X Controller
+20d6 200d XBoxOneController PowerA Xbox Series X Controller
+20d6 200e XBoxOneController PowerA Xbox Series X Controller
+20d6 200f XBoxOneController PowerA Xbox Series X Controller
+20d6 2011 XBoxOneController PowerA Xbox Series X Controller
+20d6 2012 XBoxOneController PowerA Xbox Series X Controller
+20d6 2015 XBoxOneController PowerA Xbox Series X Controller
+20d6 2016 XBoxOneController PowerA Xbox Series X Controller
+20d6 2017 XBoxOneController PowerA Xbox Series X Controller
+20d6 2018 XBoxOneController PowerA Xbox Series X Controller
+20d6 2019 XBoxOneController PowerA Xbox Series X Controller
+20d6 201a XBoxOneController PowerA Xbox Series X Controller
+20d6 4001 XBoxOneController PowerA Fusion Pro 2 Controller
+20d6 4002 XBoxOneController PowerA Spectra Infinity Controller
+20d6 890b XBoxOneController
+24c6 541a XBoxOneController
+24c6 542a XBoxOneController
+24c6 543a XBoxOneController PowerA Xbox One Controller
+24c6 551a XBoxOneController
+24c6 561a XBoxOneController
+24c6 581a XBoxOneController
+24c6 591a XBoxOneController
+24c6 592a XBoxOneController
+24c6 791a XBoxOneController
+2dc8 2002 XBoxOneController
+2dc8 3106 XBoxOneController
+2dc8 310a XBoxOneController
+2e24 0652 XBoxOneController
+2e24 1618 XBoxOneController
+2e24 1688 XBoxOneController
+146b 0611 XBoxOneController
+045e 02a2 XBox360Controller
+0e6f 1414 XBox360Controller
+0e6f 0159 XBox360Controller
+24c6 faff XBox360Controller
+0f0d 006d XBox360Controller
+0f0d 00a4 XBox360Controller
+0079 1832 XBox360Controller
+0079 187f XBox360Controller
+0079 1883 XBox360Controller
+03eb ff01 XBox360Controller
+0c12 0ef8 XBox360Controller
+046d 1000 XBox360Controller
+11ff 0511 XBox360Controller
+1345 6006 XBox360Controller
+056e 2012 XBox360Controller
+146b 0602 XBox360Controller
+0f0d 00ae XBox360Controller
+046d 0401 XBox360Controller
+046d 0301 XBox360Controller
+046d caa3 XBox360Controller
+046d c261 XBox360Controller
+046d 0291 XBox360Controller
+0079 18d3 XBox360Controller
+0f0d 00b1 XBox360Controller
+0079 188e XBox360Controller
+0079 187c XBox360Controller
+0079 189c XBox360Controller
+0079 1874 XBox360Controller
+2f24 0050 XBoxOneController
+2f24 002e XBoxOneController
+2f24 0091 XBoxOneController
+1430 0719 XBoxOneController
+0f0d 00ed XBoxOneController
+0f0d 00c0 XBoxOneController
+0e6f 0152 XBoxOneController
+046d 1007 XBoxOneController
+0e6f 02b8 XBoxOneController
+0079 18a1 XBoxOneController
+0000 6686 XBoxOneController
+12ab 0304 XBoxOneController
+1430 0291 XBoxOneController
+1430 02a9 XBoxOneController
+1430 070b XBoxOneController
+1bad 028e XBoxOneController
+1bad 02a0 XBoxOneController
+1bad 5500 XBoxOneController
+20ab 55ef XBoxOneController
+24c6 5509 XBoxOneController
+2516 0069 XBoxOneController
+25b1 0360 XBoxOneController
+2c22 2203 XBoxOneController
+2f24 0011 XBoxOneController
+2f24 0053 XBoxOneController
+2f24 00b7 XBoxOneController
+046d 0000 XBoxOneController
+046d 1004 XBoxOneController
+046d 1008 XBoxOneController
+046d f301 XBoxOneController
+0738 02a0 XBoxOneController
+0738 7263 XBoxOneController
+0738 b738 XBoxOneController
+0738 cb29 XBoxOneController
+0738 f401 XBoxOneController
+0079 18c2 XBoxOneController
+0079 18c8 XBoxOneController
+0079 18cf XBoxOneController
+0c12 0e17 XBoxOneController
+0c12 0e1c XBoxOneController
+0c12 0e22 XBoxOneController
+0c12 0e30 XBoxOneController
+d2d2 d2d2 XBoxOneController
+0d62 9a1a XBoxOneController
+0d62 9a1b XBoxOneController
+0e00 0e00 XBoxOneController
+0e6f 012a XBoxOneController
+0e6f 02b2 XBoxOneController
+0f0d 0097 XBoxOneController
+0f0d 00ba XBoxOneController
+0f0d 00d8 XBoxOneController
+0fff 02a1 XBoxOneController
+045e 0867 XBoxOneController
+16d0 0f3f XBoxOneController
+2f24 008f XBoxOneController
+0e6f f501 XBoxOneController
+05ac 0001 AppleController
+05ac 0002 AppleController
+057e 2006 SwitchJoyConLeft
+057e 2067 SwitchJoyConLeft
+057e 2007 SwitchJoyConRight
+057e 2066 SwitchJoyConRight
+057e 2008 SwitchJoyConPair
+057e 2068 SwitchJoyConPair
+057e 2009 SwitchProController
+057e 2069 SwitchProController
+0f0d 00c1 SwitchInputOnlyController
+0f0d 0092 SwitchInputOnlyController
+0f0d 00f6 SwitchProController
+0f0d 00dc XInputSwitchController
+0e6f 0180 SwitchInputOnlyController
+0e6f 0181 SwitchInputOnlyController
+0e6f 0184 SwitchInputOnlyController
+0e6f 0185 SwitchInputOnlyController
+0e6f 0186 SwitchProController
+0e6f 0187 SwitchInputOnlyController
+0e6f 0188 SwitchInputOnlyController
+0e6f 018b SwitchProController
+0e6f 018c SwitchProController PDP REALMz Wireless Controller
+0f0d 00aa SwitchInputOnlyController
+20d6 a711 SwitchInputOnlyController
+20d6 a712 SwitchInputOnlyController
+20d6 a713 SwitchInputOnlyController
+20d6 a714 SwitchInputOnlyController
+20d6 a715 SwitchInputOnlyController
+20d6 a716 SwitchInputOnlyController
+20d6 a718 SwitchInputOnlyController
+33dd 0001 SwitchInputOnlyController
+33dd 0002 SwitchInputOnlyController
+33dd 0003 SwitchInputOnlyController
+0f0d 00f0 SwitchInputOnlyController
+0000 11fb MobileTouch
+28de 1101 SteamController
+28de 1102 SteamController
+28de 1105 SteamController
+28de 1106 SteamController
+28de 11ff UnknownNonSteamController
+28de 1142 SteamController
+28de 1201 SteamControllerV2
+28de 1202 SteamControllerV2
+28de 1205 SteamControllerNeptune
+28de 1302 SteamControllerTriton
+28de 1303 SteamControllerTriton
+28de 1304 SteamControllerTriton
+28de 1305 SteamControllerTriton

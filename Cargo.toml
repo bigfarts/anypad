@@ -1,0 +1,45 @@
+[package]
+name = "anypad"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0 AND Zlib"
+description = "Gamepads in pure Rust, with one API on every system"
+publish = false
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+log = "0.4"
+
+# The browser's Gamepad API.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Gamepad", "GamepadButton", "GamepadMappingType", "Navigator", "Window"] }
+
+# iOS's GameController framework (and macOS's, the same one: the iOS backend's test runs there).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray"] }
+objc2-game-controller = { version = "0.3", default-features = false, features = [
+    "std",
+    "GCController",
+    "GCControllerAxisInput",
+    "GCControllerButtonInput",
+    "GCControllerDirectionPad",
+    "GCControllerElement",
+    "GCExtendedGamepad",
+    "GCPhysicalInputProfile",
+] }
+
+# Android: the native methods the activity's Kotlin hands a gamepad's events to (android/), and the system's list of
+# input devices.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
+ndk-context = "0.1"
+
+# (The Android backend's key and axis map is tested on the desktop.)
+[dev-dependencies]
+jni = "0.22"
+ndk-context = "0.1"
+
+[build-dependencies]
+cfg_aliases = "0.2"
