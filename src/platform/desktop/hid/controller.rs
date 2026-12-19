@@ -39,18 +39,21 @@ pub(in crate::platform::desktop) trait Device {
 pub(super) struct Gone;
 
 /// A controller, as its driver has it.
-pub(super) struct Controller {
+pub(super) struct Controller<'a> {
     pub info: Info,
     pub pad_type: PadType,
-    device: Box<dyn Device>,
-    line: Line,
+    device: &'a mut dyn Device,
+    line: &'a Line,
     found: bool,
 }
+
+/// The system's own way to read a device that is none of the drivers' here, if it has one.
+pub(in crate::platform::desktop) type Otherwise<D> = Box<dyn FnOnce(D, &Line) + Send>;
 
 /// How often a thread that waits looks whether it is still wanted.
 const LOOKS: Duration = Duration::from_millis(500);
 
-impl Controller {
+impl Controller<'_> {
     /// Wait for a report that says something wanted, for so long at most. The others are left.
     pub fn hear<T>(&mut self, wait: Duration, mut said: impl FnMut(&[u8]) -> Option<T>) -> Result<Option<T>, Gone> {
         let until = self.device.now().checked_add(wait);
@@ -139,13 +142,9 @@ impl Controller {
         self.line.tell(which, News::Away);
     }
 
-    /// Have the first driver that is the one for it read it, till it is gone.
-    fn run(mut self) {
-        for kind in DRIVERS {
-            if (kind.may_be)(&self.info, self.pad_type) && ((kind.run)(&mut self).is_err() || self.found) {
-                return;
-            }
-        }
+    /// Have the first driver that is the one for it read it, till it is gone. It is none's if this says no.
+    fn run(mut self) -> bool {
+        DRIVERS.iter().any(|kind| (kind.may_be)(&self.info, self.pad_type) && ((kind.run)(&mut self).is_err() || self.found))
     }
 }
 
@@ -155,19 +154,23 @@ fn plain(serial: &str) -> String {
 }
 
 impl Reader {
-    /// Read a HID device just found, if it may be a controller. `open` runs on the thread that reads it.
-    pub fn attach<D: Device + 'static>(&self, info: Info, open: impl FnOnce() -> io::Result<D> + Send + 'static) {
+    /// Read a HID device just found, if it may be a controller. `open` runs on the thread that reads it, and so does
+    /// `otherwise` if no driver is the one for it.
+    pub fn attach<D: Device + 'static>(&self, info: Info, open: impl FnOnce() -> io::Result<D> + Send + 'static, otherwise: Option<Otherwise<D>>) {
         let name = info.name();
         log::debug!("gamepad: a device: {name}, {:04x}:{:04x}, usages {:02x?}", info.id.0, info.id.1, info.usages);
         if !info.for_games() || devices::ignored(System::HERE, &self.steam, info.id, info.version, &name) {
             return;
         }
         let pad_type = info.pad_type();
-        if !DRIVERS.iter().any(|kind| (kind.may_be)(&info, pad_type)) {
+        let may_be = DRIVERS.iter().any(|kind| (kind.may_be)(&info, pad_type));
+        if !may_be && otherwise.is_none() {
             return;
         }
         let line = self.line();
-        line.tell(0, News::Tried { id: info.id, pad_type });
+        if may_be {
+            line.tell(0, News::Tried { id: info.id, pad_type });
+        }
         line.thread(move |line| {
             std::thread::sleep(SETTLES);
             // (It may have been found, or have settled, after nobody wanted it.)
@@ -175,7 +178,13 @@ impl Reader {
                 return;
             }
             match open() {
-                Ok(device) => Controller { info, pad_type, device: Box::new(device), line, found: false }.run(),
+                Ok(mut device) => {
+                    if !(Controller { info, pad_type, device: &mut device, line: &line, found: false }).run()
+                        && let Some(otherwise) = otherwise
+                    {
+                        otherwise(device, &line);
+                    }
+                }
                 Err(why) => log::warn!("gamepad: opening {name}: {why}"),
             }
         });
@@ -306,8 +315,10 @@ pub(super) mod bench {
             let (now, reports, line) = (Instant::now(), first.to_vec().into(), reader.line());
             let pad_type = info.pad_type();
             std::thread::spawn(move || {
-                let device = Scripted { script, reports, written, now, till: now, steps: to_do, done: doing };
-                Controller { info, pad_type, device: Box::new(device), line, found: false }.run();
+                let mut device = Scripted { script, reports, written, now, till: now, steps: to_do, done: doing };
+                Controller { info, pad_type, device: &mut device, line: &line, found: false }.run();
+                // (Whoever waits for it is told that it is gone first.)
+                drop(line);
             });
             let mut bench = Bench { steps, done, told, writes, _wanting: wanting, runs: true, written: Vec::new(), found: None, pad: None, pads: [None; 4] };
             bench.catch_up();
@@ -364,7 +375,7 @@ mod tests {
     use super::bench::{Bench, Script};
     use super::*;
     use crate::Button;
-    use crate::platform::desktop::devices::UsbId;
+    use crate::platform::desktop::devices::{Twins, UsbId};
     use crate::platform::desktop::ids::*;
     use crate::platform::desktop::steam::Steam;
     use std::sync::mpsc::channel;
@@ -413,8 +424,26 @@ mod tests {
         reader.attach(Info { id: STADIA, ..Info::default() }, move || {
             let _ = opens.send(());
             Ok(Silent)
-        });
+        }, None);
         assert!(opened.recv().is_err());
+    }
+
+    /// What no driver is for is the system's to read, on the same thread. One that may be a driver's is tried first.
+    #[test]
+    fn a_device_of_no_driver_is_the_systems() {
+        let (reader, told, _wanting) = Reader::new(Steam::default());
+        let (reads, read) = channel();
+        for id in [(0x1234, 0x5678), (VENDOR_SONY, 0x7fff)] {
+            let reads = reads.clone();
+            let otherwise = move |_, line: &Line| {
+                line.tell(0, News::Joystick { twins: Twins::None });
+                let _ = reads.send(());
+            };
+            reader.attach(Info { id, ..Info::default() }, || Ok(Silent), Some(Box::new(otherwise)));
+            read.recv().unwrap();
+        }
+        let joysticks = told.take().iter().filter(|sent| sent.news == News::Joystick { twins: Twins::None }).count();
+        assert_eq!(joysticks, 2);
     }
 
     /// A thread ends soon after nobody wants it, though its controller stays and says nothing.
@@ -424,7 +453,7 @@ mod tests {
         let wait = |wanted: fn(&News) -> bool| while !told.take().iter().any(|sent| wanted(&sent.news)) {
             std::thread::sleep(Duration::from_millis(1));
         };
-        reader.attach(Info { id: STADIA, ..Info::default() }, || Ok(Silent));
+        reader.attach(Info { id: STADIA, ..Info::default() }, || Ok(Silent), None);
         wait(|news| matches!(news, News::Found { .. }));
         drop((reader, wanting));
         wait(|news| *news == News::Gone);

@@ -4,7 +4,7 @@
 //! system's own module lists and opens its HID devices, and reads the interfaces of its own it has for joysticks, whose
 //! numbers a [`mapping`] makes a gamepad's ([`numbered`]). What is no HID device to a system is read over raw USB, in
 //! [`usb`]. Each device has a thread, which tells of it ([`reader`]), and [`roster`] makes gamepads of what they tell.
-//! (Linux's two ways are in, and macOS's HID devices. Its other joysticks are still to come, and all of Windows's.)
+//! (Windows's part is still to come.)
 
 mod devices;
 #[cfg(all(test, target_os = "linux"))]

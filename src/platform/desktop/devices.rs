@@ -128,17 +128,35 @@ pub(super) fn pad_type_by_interface(vendor: u16, interface: Option<u8>, class: (
     }
 }
 
-/// Whether the joystick a system has for a device may be a HID device's too, which a driver may read.
-pub(super) fn is_twin(joystick: UsbId, (hid, pad_type): (UsbId, PadType)) -> bool {
-    // (A system's driver may have an id of its own for all it drives, or for a controller on a receiver.)
-    joystick == hid
-        || match joystick {
-            (VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_XBOXGIP_CONTROLLER) => pad_type == PadType::XboxOne,
-            (VENDOR_MICROSOFT, PRODUCT_XBOX360_XUSB_CONTROLLER) => {
-                hid.1 == PRODUCT_XBOX360_WIRELESS_RECEIVER || matches!(pad_type, PadType::Xbox360 | PadType::XboxOne)
+/// Which HID devices may be the same controller as one the system reads itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) enum Twins {
+    None,
+    /// One with the id the system has for it.
+    OfId(UsbId),
+    /// Any of some types.
+    OfTypes(&'static [PadType]),
+    /// Any with one of these ids.
+    OfIds(&'static [UsbId]),
+}
+
+impl Twins {
+    pub fn have(self, (hid, pad_type): (UsbId, PadType)) -> bool {
+        match self {
+            Twins::None => false,
+            Twins::OfTypes(types) => types.contains(&pad_type),
+            Twins::OfIds(ids) => ids.contains(&hid),
+            // (A system's driver may have an id of its own for all it drives, or for a controller on a receiver.)
+            Twins::OfId((VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_XBOXGIP_CONTROLLER)) if pad_type == PadType::XboxOne => true,
+            Twins::OfId((VENDOR_MICROSOFT, PRODUCT_XBOX360_XUSB_CONTROLLER))
+                if hid.1 == PRODUCT_XBOX360_WIRELESS_RECEIVER || matches!(pad_type, PadType::Xbox360 | PadType::XboxOne) =>
+            {
+                true
             }
-            _ => false,
+            Twins::OfId(id) => id == hid,
         }
+    }
 }
 
 /// Whether a device is one to pass over: no joystick at all, or one Steam reads for its games.

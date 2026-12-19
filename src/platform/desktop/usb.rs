@@ -113,7 +113,7 @@ fn attach(reader: &Reader, found: &DeviceInfo) -> Result<(), nusb::Error> {
             ..Info::default()
         };
         let (device, id) = (device.clone(), info.id);
-        reader.attach(info, move || Opened::new(device, number, id));
+        reader.attach(info, move || Opened::new(device, number, id), None);
     }
     Ok(())
 }

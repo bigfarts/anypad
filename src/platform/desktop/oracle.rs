@@ -1,7 +1,11 @@
 //! SDL itself, for the tests to ask what it makes of the same controllers. `tools/against-sdl` makes the programs.
 
-use crate::platform::pads::{AXES, Pad};
 use crate::Button;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::platform::desktop::guid::crc16;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::platform::desktop::mapping::{Input, Mapping};
+use crate::platform::pads::{AXES, Pad};
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -49,6 +53,14 @@ impl Dice {
         self.0 >> 8
     }
 
+    pub fn below(&mut self, end: usize) -> usize {
+        (self.roll() % end as u64) as usize
+    }
+
+    pub fn one<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.below(of.len())]
+    }
+
     pub fn bytes(&mut self, length: usize) -> Vec<u8> {
         (0..length).map(|_| self.roll() as u8).collect()
     }
@@ -59,6 +71,37 @@ pub type State = Option<(Vec<Button>, [i32; 6])>;
 
 pub fn state(pad: &Pad) -> (Vec<Button>, [i32; 6]) {
     (BUTTONS.into_iter().filter(|button| pad.held(*button)).collect(), AXES.map(|axis| (pad.axis(axis) * 32767.0).round() as i32))
+}
+
+/// Whether two are the same, but for what SDL cuts off and this rounds.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn same(sdl: &State, ours: &State) -> bool {
+    match (sdl, ours) {
+        (Some((held, axes)), Some((our_held, our_axes))) => held == our_held && axes.iter().zip(our_axes).all(|(sdl, ours)| sdl.abs_diff(*ours) <= 1),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// How many buttons, axes and hats a device has at least that a mapping is for.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn needs(mapping: &Mapping) -> [usize; 3] {
+    let mut counts = [0; 3];
+    for (_, input) in mapping.binds.iter() {
+        let (kind, number) = match input {
+            Input::Button(button) => (0, *button),
+            Input::Axis(axis, _) | Input::Flipped(axis, _) => (1, *axis),
+            Input::Hat(hat, _) => (2, *hat),
+        };
+        counts[kind] = counts[kind].max(usize::from(number) + 1);
+    }
+    counts
+}
+
+/// A name that has this CRC.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn named(crc: u16) -> String {
+    (0..u32::MAX).map(|number| format!("A Pad {number:x}")).find(|name| crc16(0, name.as_bytes()) == crc).unwrap()
 }
 
 /// A program with SDL in it. It says what SDL's gamepad holds after everything it is told.

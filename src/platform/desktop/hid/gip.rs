@@ -131,8 +131,8 @@ struct About {
     takes: Vec<Message>,
 }
 
-struct Gip<'a> {
-    controller: &'a mut Controller,
+struct Gip<'a, 'b> {
+    controller: &'a mut Controller<'b>,
     id: UsbId,
     known: Known,
     about: About,
@@ -162,7 +162,7 @@ fn run(controller: &mut Controller) -> Result<(), Gone> {
     }
 }
 
-impl Gip<'_> {
+impl Gip<'_, '_> {
     /// When there is something to do if it says nothing.
     fn next(&self) -> Option<Instant> {
         match (&self.parts, &self.known) {

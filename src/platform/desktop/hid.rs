@@ -21,6 +21,8 @@ mod xbox_one;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use controller::bench::answer;
 pub(super) use controller::Device;
+#[cfg(target_os = "macos")]
+pub(super) use controller::Otherwise;
 #[cfg(target_os = "linux")]
 pub(super) use descriptor::usages;
 pub(super) use switch::Half;
@@ -96,7 +98,7 @@ pub(super) struct Info {
 }
 
 impl Info {
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         let (maker, product) = (self.maker.trim(), self.product.trim());
         match devices::name(self.id) {
             Some(name) => name.into(),

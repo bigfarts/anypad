@@ -18,7 +18,7 @@ web-sys = { version = "0.3", features = ["Gamepad", "GamepadButton", "GamepadMap
 # iOS's GameController framework (and macOS's, the same one: the iOS backend's test runs there).
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSString"] }
 objc2-game-controller = { version = "0.3", default-features = false, features = [
     "std",
     "GCController",
@@ -26,6 +26,7 @@ objc2-game-controller = { version = "0.3", default-features = false, features = 
     "GCControllerButtonInput",
     "GCControllerDirectionPad",
     "GCControllerElement",
+    "GCDevice",
     "GCExtendedGamepad",
     "GCPhysicalInputProfile",
 ] }
@@ -38,7 +39,7 @@ nusb = "0.2"
 # macOS's HID devices.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
-objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "hid", "libc"] }
+objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "hid", "libc", "objc2"] }
 
 # Linux's HID devices.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -54,6 +55,10 @@ ndk-context = "0.1"
 [dev-dependencies]
 jni = "0.22"
 ndk-context = "0.1"
+
+# (Made-up controllers of GameController's, for its tests.)
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSObject"] }
 
 [build-dependencies]
 cfg_aliases = "0.2"

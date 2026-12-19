@@ -2,7 +2,7 @@
 //! attached twice is one gamepad, and so are two halves. One that the system reads as a joystick of its own is left to
 //! the HID driver it has here, if it has one.
 
-use super::devices::{PadType, UsbId, is_twin};
+use super::devices::{PadType, Twins, UsbId};
 use super::hid::Half;
 use super::ids::VENDOR_FLYDIGI_V2;
 use super::reader::{Key, News, Sent};
@@ -35,8 +35,8 @@ struct Controller {
     pad: Option<Pad>,
     /// The other half, if it has one.
     partner: Option<Key>,
-    /// Which device it is, if it is the system that reads it.
-    joystick: Option<UsbId>,
+    /// Which HID devices it may be, if it is the system that reads it.
+    joystick: Option<Twins>,
     /// Whether it was read here too, over HID. It is about to go as that has.
     was_twin: bool,
 }
@@ -46,7 +46,10 @@ impl Roster {
         let controller = Controller { key, bluetooth: false, serial: String::new(), half: None, pad: None, partner: None, joystick: None, was_twin: false };
         match news {
             News::Tried { id, pad_type } => self.tried.push((key.0, (id, pad_type), false)),
-            News::Joystick { id } => self.controllers.push(Controller { joystick: Some(id), ..controller }),
+            News::Joystick { twins } => {
+                self.tried.retain(|(tried, ..)| *tried != key.0);
+                self.controllers.push(Controller { joystick: Some(twins), ..controller });
+            }
             News::Found { bluetooth, serial, half } => {
                 self.tried.iter_mut().filter(|(tried, ..)| *tried == key.0).for_each(|(.., found)| *found = true);
                 if !bluetooth {
@@ -102,11 +105,11 @@ impl Roster {
 
     /// Whether a driver here reads what the system reads as a joystick, or is about to see whether it does.
     fn is_tried(&self, controller: &Controller) -> bool {
-        let Some(joystick) = controller.joystick else { return false };
+        let Some(twins) = controller.joystick else { return false };
         self.tried.iter().any(|(key, hid, found)| {
             // (Flydigi's are read over HID only while their own program lets them, and are Xbox 360 controllers else.)
             let reads = || hid.0.0 != VENDOR_FLYDIGI_V2 || self.controllers.iter().any(|other| other.key.0 == *key && other.pad.is_some());
-            is_twin(joystick, *hid) && (!found || reads())
+            twins.have(*hid) && (!found || reads())
         })
     }
 
@@ -211,17 +214,17 @@ mod tests {
         };
         let holds = || News::Holds(Pad::default());
         let (id, pad_type) = ((0x054c, 0x0ce6), PadType::Ps5);
-        assert_eq!([take(1, News::Joystick { id }), take(1, holds())], [vec![], vec![Connected]]);
+        assert_eq!([take(1, News::Joystick { twins: Twins::OfId(id) }), take(1, holds())], [vec![], vec![Connected]]);
         assert_eq!(take(2, News::Tried { id: (0x054c, 0x05c4), pad_type }), [], "another device");
         assert_eq!(take(3, News::Tried { id, pad_type }), [Disconnected]);
         assert_eq!(take(1, News::Holds(pressed(Button::South))), []);
         assert_eq!(take(3, News::Gone), [Connected, Pressed(Button::South)]);
         take(4, News::Tried { id, pad_type });
         assert_eq!([take(4, found(false, "", None)), take(4, holds())], [vec![], vec![Connected]]);
-        assert_eq!([take(5, News::Joystick { id }), take(5, holds())], [[], []], "one that came later");
+        assert_eq!([take(5, News::Joystick { twins: Twins::OfId(id) }), take(5, holds())], [[], []], "one that came later");
         assert_eq!(take(4, News::Gone), [Disconnected]);
         assert_eq!([take(1, News::Gone), take(5, News::Gone)], [[], []]);
-        assert_eq!([take(6, News::Joystick { id }), take(6, holds())], [vec![], vec![Connected]], "attached again, where it can't be opened");
+        assert_eq!([take(6, News::Joystick { twins: Twins::OfId(id) }), take(6, holds())], [vec![], vec![Connected]], "attached again, where it can't be opened");
     }
 
     /// Each controller of a device comes and goes by itself, and all go with it.

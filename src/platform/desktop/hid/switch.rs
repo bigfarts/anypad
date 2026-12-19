@@ -280,8 +280,8 @@ fn set_up(controller: &mut Controller) -> Option<Found> {
 }
 
 /// What is asked of a controller before it is read.
-struct Talk<'a> {
-    controller: &'a mut Controller,
+struct Talk<'a, 'b> {
+    controller: &'a mut Controller<'b>,
     /// How often to ask before it must have no answer.
     tries: usize,
     /// What its motors do, which goes with every command.
@@ -291,7 +291,7 @@ struct Talk<'a> {
     sent: Option<u8>,
 }
 
-impl Talk<'_> {
+impl Talk<'_, '_> {
     /// Wait for a report that is wanted, for so long at most. (If the controller has gone, sending the next command
     /// fails.)
     fn hear(&mut self, wait: Duration, wanted: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {

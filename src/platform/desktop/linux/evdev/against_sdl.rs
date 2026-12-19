@@ -1,17 +1,17 @@
 //! This against SDL's own reading of the same devices: one for every mapping there is, and more of no known kind. The
 //! kernel makes them of what is written to `/dev/uinput`.
 //!
-//! `tools/against-sdl/build-evdev.sh` makes the SDL this asks, and `tools/in-linux.sh` runs both.
+//! `tools/against-sdl/build-systems.sh` makes the SDL this asks, and `tools/in-linux.sh` runs both.
 
 use super::*;
 use crate::platform::Backend;
 use crate::platform::desktop::Gamepads;
-use crate::platform::desktop::guid::crc16;
-use crate::platform::desktop::oracle::{Dice, Oracle, State, state};
+use crate::platform::desktop::oracle::{Dice, Oracle, State, named, needs, same, state};
 use rustix::ioctl::{Ioctl, IoctlOutput, Opcode, opcode};
 use std::ffi::c_void;
 use std::io::Write;
 use std::process::Command;
+use std::time::Instant;
 
 /// Tell `/dev/uinput` a number, or nothing.
 struct Tell(Opcode, usize);
@@ -68,7 +68,7 @@ impl Pad {
             tell(4, &mut numbers.map(i32::to_ne_bytes).concat());
         }
         let mut setup = [0; 92];
-        for (place, id) in setup.chunks_exact_mut(2).zip([self.bus, self.ids[0], self.ids[1], self.ids[2]]) {
+        for (place, id) in setup.as_chunks_mut::<2>().0.iter_mut().zip([self.bus, self.ids[0], self.ids[1], self.ids[2]]) {
             place.copy_from_slice(&id.to_ne_bytes());
         }
         setup[8..][..self.name.len()].copy_from_slice(self.name.as_bytes());
@@ -94,14 +94,6 @@ impl Made {
 }
 
 impl Dice {
-    fn below(&mut self, end: usize) -> usize {
-        (self.roll() % end as u64) as usize
-    }
-
-    fn one<T: Copy>(&mut self, of: &[T]) -> T {
-        of[self.below(of.len())]
-    }
-
     /// How far an axis goes, and where it is.
     fn range(&mut self) -> Range {
         let (low, high) = self.one(&[(0, 255), (-32768, 32767), (0, 1023), (-127, 127), (0, 65535), (0, 4095), (-2048, 2047), (0, 1), (-1, 1), (3, 3)]);
@@ -133,31 +125,22 @@ const PLAIN_AXES: [u16; 14] = [X, Y, Z, RX, RY, RZ, THROTTLE, RUDDER, WHEEL, GAS
 /// A device a mapping is for, with as much as that asks for.
 fn of_mapping(mapping: &Mapping, dice: &mut Dice) -> Pad {
     let (info, id) = (mapping.id.info(), mapping.id.0);
-    let (mut buttons, mut axes, mut hats) = (2, 2, 0);
-    for (_, input) in mapping.binds.iter() {
-        match input {
-            Input::Button(button) => buttons = buttons.max(usize::from(*button) + 1),
-            Input::Axis(axis, _) | Input::Flipped(axis, _) => axes = axes.max(usize::from(*axis) + 1),
-            Input::Hat(hat, _) => hats = hats.max(u16::from(*hat) + 1),
-        }
-    }
+    let [buttons, axes, hats] = needs(mapping);
     let name = if info.vendor == 0 {
         // (An id without a vendor has the name.)
         id[4..].iter().take_while(|byte| **byte != 0).map(|byte| char::from(*byte)).collect()
     } else if let Some(crc) = mapping.crc {
-        // (Some name that has it.)
-        let names = (0..u32::MAX).map(|number| format!("A Pad {number:x}"));
-        names.into_iter().find(|name| crc16(0, name.as_bytes()) == crc).unwrap()
+        named(crc)
     } else {
         "A Pad".into()
     };
-    let hats = (0..hats * 2).map(|axis| (HATS + axis, HAT));
+    let hats = (0..hats as u16 * 2).map(|axis| (HATS + axis, HAT));
     Pad {
         bus: u16::from_le_bytes([id[0], id[1]]),
         ids: [info.vendor, info.product, info.version],
         name,
-        keys: plain_keys().take(buttons).collect(),
-        axes: PLAIN_AXES.into_iter().take(axes).map(|axis| (axis, dice.range())).chain(hats).collect(),
+        keys: plain_keys().take(buttons.max(2)).collect(),
+        axes: PLAIN_AXES.into_iter().take(axes.max(2)).map(|axis| (axis, dice.range())).chain(hats).collect(),
     }
 }
 
@@ -188,17 +171,8 @@ fn unknown(number: u16, dice: &mut Dice) -> Pad {
     Pad { bus: dice.one(&[3, 5]), ids: [vendor, 0x7000 + number, 0x0100], name: format!("Pad {number}"), keys, axes }
 }
 
-/// Whether two are the same, but for what SDL cuts off and this rounds.
-fn same(sdl: &State, ours: &State) -> bool {
-    match (sdl, ours) {
-        (Some((held, axes)), Some((our_held, our_axes))) => held == our_held && axes.iter().zip(our_axes).all(|(sdl, ours)| sdl.abs_diff(*ours) <= 1),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
 #[test]
-#[ignore = "needs Linux as root, and SDL: tools/against-sdl/build-evdev.sh"]
+#[ignore = "needs Linux as root, and SDL: tools/against-sdl/build-systems.sh"]
 fn devices() {
     // (SDL watches a folder that is only there while there is something in it.)
     let _keyboard = Pad { keys: vec![30], name: "A Keyboard".into(), ..Pad::default() }.make();

@@ -1,7 +1,7 @@
 //! What the threads that read the controllers have in common: what they need to know, and their line to
 //! [`super::Gamepads`], which takes what they tell whenever the game polls.
 
-use super::devices::{PadType, UsbId};
+use super::devices::{PadType, Twins, UsbId};
 use super::hid::Half;
 use super::steam::Steam;
 use crate::platform::pads::Pad;
@@ -24,8 +24,9 @@ pub(super) enum News {
     Tried { id: UsbId, pad_type: PadType },
     /// It is. The controller may not be there yet, if the device is a dongle.
     Found { bluetooth: bool, serial: String, half: Option<Half> },
-    /// The system itself reads this device as a joystick, and a HID driver may read it too.
-    Joystick { id: UsbId },
+    /// The system itself reads it as a joystick, and a HID driver here may read one of `twins` too, which is the same
+    /// controller then. If a driver here was about to see, it is none of its.
+    Joystick { twins: Twins },
     /// The controller is there, and this is what it holds.
     Holds(Pad),
     /// The controller has gone, and the device it was on hasn't.

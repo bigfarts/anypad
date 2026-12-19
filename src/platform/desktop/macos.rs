@@ -1,5 +1,10 @@
-//! macOS's own part: its HID devices, through IOKit.
+//! macOS's own part: its HID devices, through IOKit. One with no driver here is read by what IOKit makes of its reports
+//! ([`joystick`]), or by the GameController framework if that has one for it ([`game_controller`]).
 
+#[cfg(test)]
+mod against_sdl;
+mod game_controller;
+mod joystick;
 #[rustfmt::skip]
 mod mappings;
 
@@ -25,6 +30,7 @@ const LOOKS: Duration = Duration::from_secs(1);
 
 /// Hand `reader` every HID device, the ones attached and then each that comes.
 pub(super) fn watch(reader: Arc<Reader>) -> io::Result<()> {
+    game_controller::watch(reader.clone());
     std::thread::Builder::new().name("anypad devices".into()).spawn(move || {
         let Some(run_loop) = CFRunLoop::current() else { return };
         let manager = IOHIDManager::new(None, 0);
@@ -56,19 +62,25 @@ unsafe extern "C-unwind" fn found(context: *mut c_void, _result: IOReturn, _mana
     // SAFETY: what `watch` gave it, and a device the manager holds through this call.
     let (reader, device) = unsafe { (&*context.cast_const().cast::<Reader>(), device.as_ref()) };
     let service = Service::of(device);
-    reader.attach(info(device), move || Opened::new(service));
+    let info = info(device);
+    let otherwise = joystick::otherwise(reader, device, &info);
+    reader.attach(info, move || Opened::new(service), otherwise);
+}
+
+/// A number that is among a device's properties.
+fn number(device: &IOHIDDevice, name: &'static str) -> Option<i64> {
+    device.property(&CFString::from_static_str(name))?.downcast::<CFNumber>().ok()?.as_i64()
 }
 
 fn info(device: &IOHIDDevice) -> Info {
     let property = |name| device.property(&CFString::from_static_str(name));
-    let number = |name| property(name).and_then(|value| value.downcast::<CFNumber>().ok()?.as_i64()).unwrap_or(0) as u16;
+    let number = |name| number(device, name).unwrap_or(0) as u16;
     let text = |name| property(name).and_then(|value| value.downcast::<CFString>().ok()).map(|text| text.to_string()).unwrap_or_default();
     let id = (number("VendorID"), number("ProductID"));
     let mut version = number("VersionNumber");
     if (id, version) == ((VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRED_CONTROLLER), 0) {
         // Steam's own gamepad says it is this one. The real one is no virtual device, so it is told apart here.
-        let made_up = property("HIDVirtualDevice").and_then(|value| value.downcast::<CFBoolean>().ok()).is_some_and(|made_up| made_up.as_bool());
-        version = u16::from(!made_up);
+        version = u16::from(!is_made_up(device));
     }
     // ("Bluetooth", and "Bluetooth Low Energy" with and without its spaces.)
     let bluetooth = text("Transport").starts_with("Bluetooth");
@@ -87,6 +99,12 @@ fn info(device: &IOHIDDevice) -> Info {
         serial: text("SerialNumber"),
         ..Info::default()
     }
+}
+
+/// Whether a device is some program's, and not attached at all.
+fn is_made_up(device: &IOHIDDevice) -> bool {
+    let made_up = device.property(&CFString::from_static_str("HIDVirtualDevice"));
+    made_up.and_then(|made_up| made_up.downcast::<CFBoolean>().ok()).is_some_and(|made_up| made_up.as_bool())
 }
 
 /// What a device says it is.
@@ -171,8 +189,8 @@ impl Opened {
         let run_loop = CFRunLoop::current().ok_or(io::ErrorKind::Unsupported)?;
         let device = IOHIDDevice::new(None, service.0).ok_or(io::ErrorKind::NotFound)?;
         check(device.open(0))?;
-        let size = device.property(&CFString::from_static_str("MaxInputReportSize")).and_then(|size| size.downcast::<CFNumber>().ok()?.as_i64());
-        let buffer = vec![Cell::new(0); usize::try_from(size.unwrap_or(0)).unwrap_or(0).max(64)].into_boxed_slice();
+        let size = number(&device, "MaxInputReportSize").unwrap_or(0);
+        let buffer = vec![Cell::new(0); usize::try_from(size).unwrap_or(0).max(64)].into_boxed_slice();
         let opened = Opened { device, commands: None, run_loop, inbox: Box::default(), buffer };
         opened.listen(true);
         Ok(opened)
@@ -271,7 +289,7 @@ impl Device for Opened {
     fn command(&mut self, command: &[u8]) -> io::Result<Vec<u8>> {
         if self.commands.is_none() {
             // (Both are where they are plugged in.)
-            let place = self.device.property(&CFString::from_static_str("LocationID")).and_then(|place| place.downcast::<CFNumber>().ok()?.as_i64());
+            let place = number(&self.device, "LocationID");
             self.commands = Some(Commands::of(|device| place == Some(device.location_id().into()))?);
         }
         self.commands.as_mut().map_or_else(|| Err(io::ErrorKind::NotFound.into()), |commands| commands.send(command))

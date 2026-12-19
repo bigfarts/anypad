@@ -16,6 +16,7 @@ pub(super) struct Info {
     pub crc: u16,
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(super) mod bus {
     pub const USB: u16 = 0x03;
     pub const BLUETOOTH: u16 = 0x05;
@@ -61,7 +62,7 @@ impl Guid {
     pub fn parse(text: &str) -> Guid {
         let digit = |b: u8| (b as char).to_digit(16).unwrap_or(0) as u8;
         let mut guid = Guid::default();
-        for (byte, pair) in guid.0.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
+        for (byte, pair) in guid.0.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
             *byte = digit(pair[0]) << 4 | digit(pair[1]);
         }
         guid

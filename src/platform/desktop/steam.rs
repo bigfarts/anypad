@@ -6,6 +6,7 @@
 use super::devices::UsbId;
 use super::mapping::Mapping;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
 pub(super) struct Steam {
@@ -17,18 +18,36 @@ pub(super) struct Steam {
     pub left: Vec<UsbId>,
     /// Its players' own mappings.
     pub mappings: Vec<Mapping>,
-    /// What is behind its own gamepads.
-    pub behind: Behind,
+    /// The file where it says what is behind each of its own gamepads. It writes it anew when that changes.
+    pub behind: Option<PathBuf>,
 }
 
-/// The file where Steam says what is behind each of its own gamepads. It writes it anew when that changes.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Behind(Option<PathBuf>);
+/// Whether the face buttons of one of Steam's own gamepads come by their labels, which they do if one of Nintendo's is
+/// behind it.
+#[derive(Debug, Default)]
+pub(super) struct Labels {
+    /// Where Steam says so, and of which of its gamepads.
+    said: Option<(PathBuf, u32)>,
+    by_label: bool,
+    looked: Option<Instant>,
+}
 
-impl Behind {
-    /// Whether the face buttons of one come by their labels, which they do for one of Nintendo's.
-    pub fn is_by_label(&self, slot: u32) -> bool {
-        self.0.as_ref().and_then(|file| std::fs::read_to_string(file).ok()).is_some_and(|said| is_by_label(&said, slot))
+/// How often that is looked at.
+const LOOKS: Duration = Duration::from_secs(3);
+
+impl Labels {
+    pub fn of(steam: &Steam, slot: Option<u32>) -> Labels {
+        Labels { said: steam.behind.clone().zip(slot), ..Labels::default() }
+    }
+
+    pub fn now(&mut self) -> bool {
+        if let Some((file, slot)) = &self.said
+            && self.looked.is_none_or(|looked| looked.elapsed() >= LOOKS)
+        {
+            self.by_label = std::fs::read_to_string(file).is_ok_and(|said| is_by_label(&said, *slot));
+            self.looked = Some(Instant::now());
+        }
+        self.by_label
     }
 }
 
@@ -50,7 +69,7 @@ impl Steam {
             taken: devices("SDL_GAMECONTROLLER_IGNORE_DEVICES"),
             left: devices("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"),
             mappings: value("SDL_GAMECONTROLLERCONFIG").iter().flat_map(|all| all.lines()).filter_map(Mapping::parse).collect(),
-            behind: Behind(value("SteamVirtualGamepadInfo").filter(|file| !file.is_empty()).map(PathBuf::from)),
+            behind: value("SteamVirtualGamepadInfo").filter(|file| !file.is_empty()).map(PathBuf::from),
         }
     }
 

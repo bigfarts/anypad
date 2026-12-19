@@ -6,12 +6,13 @@ mod against_sdl;
 
 use super::mappings::EVDEV;
 use super::{Ask, ready};
-use crate::platform::desktop::devices::{self, System, UsbId};
+use crate::platform::desktop::devices::{self, System, Twins, UsbId};
 use crate::platform::desktop::guid::Guid;
 use crate::platform::desktop::ids::*;
 use crate::platform::desktop::mapping::{DOWN, Input, LEFT, Mapping, Output, RIGHT, Span, UP};
 use crate::platform::desktop::numbered::{HIGH, LOW, Numbered};
 use crate::platform::desktop::reader::{Line, News, Reader};
+use crate::platform::desktop::steam::Labels;
 use crate::{Axis, Button};
 use rustix::fs::{major, minor};
 use rustix::io::Errno;
@@ -21,13 +22,10 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How often a thread that waits looks whether it is still wanted.
 const LOOKS: Duration = Duration::from_millis(500);
-
-/// How often Steam may change what is behind one of its gamepads.
-const STEAM_LOOKS: Duration = Duration::from_secs(3);
 
 // Kinds of events.
 const SYN: u16 = 0;
@@ -186,11 +184,10 @@ impl About {
         let line = reader.line();
         // (The program `xow` reads a controller over raw USB, and this is what it makes of it.)
         let is_xows = self.id == (VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_S) && version == 0 && self.name == "Xbox One S Controller";
-        line.tell(0, News::Joystick { id: if is_xows { (0, 0) } else { self.id } });
-        let behind = self.slot.map(|slot| (reader.steam.behind.clone(), slot));
+        line.tell(0, News::Joystick { twins: if is_xows { Twins::None } else { Twins::OfId(self.id) } });
+        let labels = Labels::of(&reader.steam, self.slot);
         line.thread(move |line| {
-            let by_label = || behind.as_ref().is_some_and(|(behind, slot)| behind.is_by_label(*slot));
-            if let Err(why) = joystick.read(numbered, &line, by_label) {
+            if let Err(why) = joystick.read(numbered, &line, labels) {
                 log::debug!("gamepad: a joystick is gone: {why}");
             }
         });
@@ -226,7 +223,7 @@ impl Bits {
         // (They are in words, which have their bytes in the system's order.)
         const WORD: usize = size_of::<c_ulong>();
         let (word, bit) = (usize::from(code) / (WORD * 8), usize::from(code) % (WORD * 8));
-        self.0.chunks_exact(WORD).nth(word).is_some_and(|word| c_ulong::from_ne_bytes(std::array::from_fn(|at| word[at])) >> bit & 1 != 0)
+        self.0.as_chunks::<WORD>().0.get(word).is_some_and(|word| c_ulong::from_ne_bytes(*word) >> bit & 1 != 0)
     }
 
     fn has_any(&self, codes: &[u16]) -> bool {
@@ -428,22 +425,20 @@ impl Joystick {
         Some(Mapping { id: Guid::default(), crc: None, binds: binds.into() })
     }
 
-    /// Read it till it is gone, or not wanted. `by_label` says whether Steam has its face buttons by label.
-    fn read(mut self, mut numbered: Numbered, line: &Line, by_label: impl Fn() -> bool) -> io::Result<()> {
-        numbered.by_label = by_label();
+    /// Read it till it is gone, or not wanted.
+    fn read(mut self, mut numbered: Numbered, line: &Line, mut labels: Labels) -> io::Result<()> {
+        numbered.by_label = labels.now();
         self.ask_all(&mut numbered)?;
         let mut held = numbered.pad();
         line.tell(0, News::Holds(held));
-        let (mut lost, mut looked, mut events) = (false, Instant::now(), [0; EVENT * 64]);
+        let (mut lost, mut events) = (false, [0; EVENT * 64]);
         while line.wanted() {
-            if looked.elapsed() >= STEAM_LOOKS {
-                (numbered.by_label, looked) = (by_label(), Instant::now());
-            }
+            numbered.by_label = labels.now();
             if !ready(&self.device, LOOKS)? {
                 continue;
             }
             let length = self.device.read(&mut events)?;
-            for event in events[..length].chunks_exact(EVENT) {
+            for event in events[..length].as_chunks::<EVENT>().0 {
                 let word = |at: usize| u16::from_ne_bytes([event[WHEN + at], event[WHEN + at + 1]]);
                 let at = i32::from_ne_bytes(std::array::from_fn(|byte| event[WHEN + 4 + byte]));
                 match (word(0), word(2)) {

@@ -69,7 +69,7 @@ fn look(reader: &Reader, [hid, joysticks]: &mut [HashSet<Node>; 2]) {
         }
         if let Some((info, usb)) = info(&node.0) {
             let doubles = info.bluetooth && info.id.0 == VENDOR_VALVE;
-            reader.attach(info, move || Opened::new(&path, usb, doubles));
+            reader.attach(info, move || Opened::new(&path, usb, doubles), None);
         }
         hid.insert(node);
     }
