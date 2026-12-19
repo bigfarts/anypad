@@ -5,25 +5,27 @@
 //! them there, whenever the loop has done its work. A program that runs none, which no window is without, has none of
 //! these.
 
-use crate::platform::apple::{self, Model, Reading};
+use crate::platform::apple::{Model, Reading};
 use crate::drivers::reader::{Asked, Line, News, Reader};
-use crate::gamepad::Ask;
 use crate::devices::{PadType, System, UsbId};
 use crate::drivers::roster::Twins;
 use crate::devices::ids::*;
 use crate::pads::Pad;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::{ClassType, msg_send};
-use objc2_core_foundation::{CFRetained, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, CFRunLoopObserverContext, kCFRunLoopCommonModes};
+use objc2_core_foundation::{
+    CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, CFRunLoopObserverContext, CFRunLoopTimer, kCFRunLoopCommonModes,
+};
 use objc2_game_controller::GCController;
 use objc2_io_kit::IOHIDDevice;
 use std::ffi::c_void;
+use std::ptr::null_mut;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Whether the framework has a driver for a HID device.
 pub(super) fn reads(device: &IOHIDDevice) -> bool {
-    if super::is_made_up(device) || !apple::is_here() {
+    if super::is_made_up(device) {
         return false;
     }
     // (It may not have seen it yet.)
@@ -36,13 +38,18 @@ pub(super) fn reads(device: &IOHIDDevice) -> bool {
 
 /// Hand `reader` the framework's controllers, for as long as it is wanted.
 pub(super) fn watch(reader: Arc<Reader>) {
-    if let Some(main) = CFRunLoop::main().filter(|_| apple::is_here()) {
+    if let Some(main) = CFRunLoop::main() {
         watch_in(&main, reader);
     }
 }
 
 fn watch_in(run_loop: &CFRunLoop, reader: Arc<Reader>) {
-    let watching = Box::into_raw(Box::new(Watching { reader, controllers: Vec::new() }));
+    // SAFETY: a timer that does nothing but end the run loop's wait.
+    let timer = unsafe { CFRunLoopTimer::new(None, f64::MAX, f64::MAX, 0, 0, Some(nothing), null_mut()) };
+    let Some(timer) = timer.map(Timer) else { return };
+    // SAFETY: a constant of the framework's.
+    run_loop.add_timer(Some(&timer.0), unsafe { kCFRunLoopCommonModes });
+    let watching = Box::into_raw(Box::new(Watching { reader, controllers: Vec::new(), start: Instant::now(), timer }));
     let mut context = CFRunLoopObserverContext { version: 0, info: watching.cast(), retain: None, release: None, copyDescription: None };
     // SAFETY: the context is copied, and what it points to is there till `look` drops it and the observer with it.
     unsafe {
@@ -52,9 +59,23 @@ fn watch_in(run_loop: &CFRunLoop, reader: Arc<Reader>) {
     run_loop.wake_up();
 }
 
+unsafe extern "C-unwind" fn nothing(_timer: *mut CFRunLoopTimer, _context: *mut c_void) {}
+
+/// What ends the run loop's wait when there is something to do by itself. The run loop has it for as long as this is
+/// kept.
+struct Timer(CFRetained<CFRunLoopTimer>);
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        self.0.invalidate();
+    }
+}
+
 /// What the main thread's run loop has this read.
 struct Watching {
     reader: Arc<Reader>,
+    start: Instant,
+    timer: Timer,
     /// Those it listed the last time, and what is told of those that are for this.
     controllers: Vec<(Retained<GCController>, Option<Told>)>,
 }
@@ -85,15 +106,13 @@ impl Watching {
                 self.controllers.push((controller, told));
             }
         }
-        for (controller, told) in &mut self.controllers {
+        for (_, told) in &mut self.controllers {
             let Some(told) = told else { continue };
-            told.look();
-            while let Some((_, ask)) = told.asked.next(&told.line, Instant::now()) {
-                if let Ask::Player(player) = ask {
-                    told.reading.show(controller, player);
-                }
-            }
+            told.look(self.start.elapsed());
         }
+        let due = self.controllers.iter().filter_map(|(_, told)| told.as_ref()?.asked.due()).min();
+        let wait = due.map_or(f64::MAX, |due| CFAbsoluteTimeGetCurrent() + due.saturating_duration_since(Instant::now()).as_secs_f64());
+        self.timer.0.set_next_fire_date(wait);
     }
 }
 
@@ -120,7 +139,7 @@ struct Told {
 
 impl Told {
     /// One the framework has just listed, if it is a gamepad.
-    fn of(controller: &GCController, reader: &Reader) -> Option<Told> {
+    fn of(controller: &Retained<GCController>, reader: &Reader) -> Option<Told> {
         let (reading, layout) = Reading::of(controller, &reader.steam.mappings)?;
         if reader.steam.keeps(System::MacOs, layout.id, 0) {
             return None;
@@ -129,12 +148,16 @@ impl Told {
         if let Some(main) = CFRunLoop::main().map(Main) {
             line.ring_with(Arc::new(move || main.wake()));
         }
-        line.tell(0, News::BySystem { info: layout.info().into(), twins: twins(layout.model, &layout.name) });
+        line.tell(0, News::BySystem { info: reading.info(&layout).into(), twins: twins(layout.model, &layout.name) });
         Some(Told { reading, held: None, asked: Asked::default(), line })
     }
 
-    /// Tell what it holds, if that has changed.
-    fn look(&mut self) {
+    /// Do what is asked of it, and tell what it holds and feels, if that has changed.
+    fn look(&mut self, now: Duration) {
+        while let Some((_, ask)) = self.asked.next(&self.line, Instant::now()) {
+            self.reading.does(ask);
+        }
+        self.reading.felt(now).for_each(|sensed| self.line.tell(0, News::Sensed(sensed)));
         let now = self.reading.pad();
         if self.held.replace(now) != Some(now) {
             self.line.tell(0, News::Holds(now));
@@ -278,17 +301,18 @@ mod tests {
     #[test]
     fn a_controller_is_read() {
         // SAFETY: what each class inherits its start from takes nothing.
-        let (axis, button, controller): (Retained<MadeAxis>, Retained<MadeButton>, Retained<MadeController>) = unsafe {
+        let (axis, button, controller) = unsafe {
             let axis: Retained<MadeAxis> = msg_send![super(MadeAxis::alloc().set_ivars(At::default())), init];
             let button: Retained<MadeButton> = msg_send![super(MadeButton::alloc().set_ivars(At(Cell::new(0.0), Cell::new(true)))), init];
             let profile: Retained<MadeProfile> = msg_send![super(MadeProfile::alloc().set_ivars((axis.clone(), button.clone()))), init];
-            (axis, button, msg_send![super(MadeController::alloc().set_ivars(profile)), init])
+            let controller: Retained<MadeController> = msg_send![super(MadeController::alloc().set_ivars(profile)), init];
+            (axis, button, controller.into_super())
         };
         let (reader, told, _wanting) = Reader::new(Steam::default());
         let mut reading = Told::of(&controller, &reader).unwrap();
         assert!(!button.ivars().1.get(), "the system's use of it is off");
         let mut look = || {
-            reading.look();
+            reading.look(Duration::ZERO);
             told.take().into_iter().map(|sent| sent.news).collect::<Vec<_>>()
         };
         let mut pad = Pad::default();

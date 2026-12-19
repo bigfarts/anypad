@@ -16,8 +16,9 @@ config=$(dirname "$(find "$built" -name SDL_build_config.h | head -1)")
 case $system in
     evdev) program="$here/evdev.c"; libraries="-lm -lpthread -ldl" ;;
     macos)
-        program="$here/macos.m"
+        program="$here/macos.m $out.dylib"
         libraries="-fobjc-arc -framework GameController -framework Foundation -framework IOKit -framework CoreHaptics -framework ForceFeedback -framework Cocoa -framework Carbon -framework Metal -framework QuartzCore -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework UniformTypeIdentifiers"
+        "$cc" -O1 -w -dynamiclib -fobjc-arc "$here/macos/made-up.m" -install_name "$out.dylib" -framework Foundation -framework GameController -framework CoreHaptics -framework ForceFeedback -framework IOKit -o "$out.dylib"
         ;;
     windows)
         program="$here/windows.c"

@@ -2,6 +2,7 @@
 //! numbered here as they are for the mappings.
 
 use super::mappings::IOKIT;
+use super::force_feedback::{Motors, has_motors};
 use super::{Opened, game_controller, number};
 use crate::devices::{self, Kind};
 use crate::drivers::roster::Twins;
@@ -12,7 +13,7 @@ use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::mapping::numbered::{HIGH, LOW, Numbered};
 use crate::drivers::reader::{Asked, Line, News, Reader};
 use crate::drivers::steam::Labels;
-use crate::gamepad::Info;
+use crate::gamepad::{Ask, Info};
 use objc2_core_foundation::{CFArray, CFRetained};
 use objc2_io_kit::{IOHIDDevice, IOHIDElement, IOHIDElementType, kIOReturnSuccess};
 use std::collections::HashSet;
@@ -30,7 +31,7 @@ pub(super) fn otherwise(reader: &Reader, device: &IOHIDDevice, info: &Listed) ->
     }
     let (id, mut labels) = (info.id, Labels::of(&reader.steam));
     let serial = (!info.serial.is_empty()).then(|| info.serial.clone());
-    let about = Info { serial, ..Info::mapped(&info.name(), guid, &mapping) };
+    let about = Info { serial, rumble: has_motors(device.service()), ..Info::mapped(&info.name(), guid, &mapping) };
     Some(Box::new(move |mut device: Opened, line: &Line| {
         line.tell(0, News::BySystem { info: about.into(), twins: Twins::OfId(id) });
         if let Err(why) = read(&mut device, id == NACON_UNLIMITED, &mapping, || labels.now(|| slot), line, id) {
@@ -68,10 +69,20 @@ fn read(device: &mut Opened, unlimited: bool, mapping: &Mapping, mut by_label: i
     elements.turn_axes(&mut numbered, unlimited, |element| value(&device.device, element));
     let mut held = numbered.pad();
     line.tell(0, News::Holds(held));
-    let mut asked = Asked::default();
-    while line.wanted() {
-        while asked.next(line, Instant::now()).is_some() {}
-        if device.read(LONGEST)?.is_none() {
+    let (mut asked, mut motors) = (Asked::default(), None);
+    loop {
+        while let Some((_, ask)) = asked.next(line, Instant::now()) {
+            if let Ask::Rumble(strengths, _) = ask
+                && let Err(why) = shake(&mut motors, device, strengths)
+            {
+                log::debug!("gamepad: a joystick's motors: {why}");
+            }
+        }
+        if !line.wanted() {
+            return Ok(());
+        }
+        let wait = asked.due().map_or(LONGEST, |due| due.saturating_duration_since(Instant::now()).min(LONGEST));
+        if device.read(wait)?.is_none() {
             continue;
         }
         numbered.by_label = by_label();
@@ -82,7 +93,18 @@ fn read(device: &mut Opened, unlimited: bool, mapping: &Mapping, mut by_label: i
             line.tell(0, News::Holds(held));
         }
     }
-    Ok(())
+}
+
+/// Shake a device's motors, which are its own from the first time.
+fn shake(motors: &mut Option<Motors>, device: &Opened, strengths: [u16; 2]) -> io::Result<()> {
+    let service = device.device.service();
+    if !has_motors(service) {
+        return Ok(());
+    }
+    if motors.is_none() {
+        *motors = Some(Motors::new(service)?);
+    }
+    motors.as_mut().map_or(Ok(()), |motors| motors.shake(strengths))
 }
 
 /// What an element said last.

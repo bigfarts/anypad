@@ -1,6 +1,7 @@
 //! Apple's GameController framework, which macOS and iOS both have: what a controller is by what the framework says of it,
 //! and what it holds. The framework's objects are the main thread's.
 
+mod haptics;
 #[rustfmt::skip]
 pub mod mappings;
 
@@ -9,55 +10,93 @@ use crate::mapping::guid::{Guid, bus, crc16};
 use crate::devices::ids::*;
 use crate::mapping::{Input, Mapping, Output, Span};
 use crate::mapping::numbered::{HIGH, Numbered};
-use crate::gamepad::Info;
+use crate::gamepad::{Ask, Battery, Finger, GRAVITY, Info, Light, Power, Sensed, Sensor, SensorInfo};
 use crate::pads::Pad;
 use crate::{Axis, Button};
+use haptics::Motors;
 use mappings::GAME_CONTROLLER;
-use objc2::available;
-use objc2::msg_send;
 use objc2::rc::Retained;
-use objc2_foundation::NSString;
-use objc2_game_controller::{GCController, GCControllerAxisInput, GCControllerButtonInput, GCControllerElement, GCControllerPlayerIndex, GCDevice, GCSystemGestureState};
+use objc2::{AllocAnyThread, available};
+use objc2_foundation::ns_string;
+use objc2_game_controller::{
+    GCColor, GCController, GCControllerAxisInput, GCControllerButtonInput, GCControllerDirectionPad, GCControllerElement, GCControllerPlayerIndex, GCDevice,
+    GCDeviceBatteryState, GCSystemGestureState,
+};
+use std::time::Duration;
 
-/// Whether the framework is one that says what each controller has. Before that it knew only those like its own.
-pub fn is_here() -> bool {
-    available!(macos = 11.0, ios = 14.0)
-}
-
-/// A controller, as it is read.
+/// A controller, as it is read, and what is asked of it. Dropping this puts it back as it was.
 pub struct Reading {
+    controller: Retained<GCController>,
     axes: Vec<Retained<GCControllerElement>>,
     buttons: Vec<Retained<GCControllerButtonInput>>,
     numbered: Numbered,
+    /// Each finger its touchpad can tell apart, if it has one. The framework has each as a d-pad.
+    fingers: Option<[Option<Retained<GCControllerDirectionPad>>; 2]>,
+    motors: Option<Motors>,
+    /// The buttons the system has a use of its own for, whoever reads them, which it leaves meanwhile.
+    gestures: Vec<(Retained<GCControllerButtonInput>, GCSystemGestureState)>,
+    /// Whether somebody wants to know what its sensors feel, and what they said last.
+    feels: bool,
+    felt: [Option<[f32; 3]>; 2],
 }
 
 impl Reading {
     /// One the framework has just listed, if it is a gamepad, and how it is laid out. Its player's `own` mappings come
     /// first.
-    pub fn of(controller: &GCController, own: &[Mapping]) -> Option<(Reading, Layout)> {
+    pub fn of(controller: &Retained<GCController>, own: &[Mapping]) -> Option<(Reading, Layout)> {
         // SAFETY: properties the framework declares so, of a controller it listed, on the main thread.
-        let (name, category, elements) = unsafe {
+        unsafe {
             if available!(macos = 11.3, ios = 14.5) && !GCController::shouldMonitorBackgroundEvents() {
                 GCController::setShouldMonitorBackgroundEvents(true);
             }
-            let category: Option<Retained<NSString>> = msg_send![controller, productCategory];
-            let profile = controller.physicalInputProfile();
-            // (The system has a use of its own for some buttons, whoever reads them.)
-            for button in profile.buttons().allValues().iter().filter(|button| button.isBoundToSystemGesture()) {
+            let (name, category, profile) = (controller.vendorName(), controller.productCategory(), controller.physicalInputProfile());
+            let elements = profile.elements();
+            let elements: Vec<_> = elements.allKeys().iter().filter_map(|key| Some((key.to_string(), elements.objectForKey(&key)?))).collect();
+            let kinds: Vec<_> = elements.iter().map(|(name, element)| (name.as_str(), Element::of(element))).collect();
+            let layout = Layout::of(name.map(|name| name.to_string()).as_deref(), Some(&category.to_string()), &kinds, own)?;
+            let get = |name: &String| elements.iter().find(|(key, _)| key == name).map(|(_, element)| element.clone());
+            let buttons = profile.buttons();
+            let all = buttons.allValues();
+            let gestures = all.iter().filter(|button| button.isBoundToSystemGesture()).map(|button| {
+                let was = button.preferredSystemGestureState();
                 button.setPreferredSystemGestureState(GCSystemGestureState::Disabled);
-            }
-            (controller.vendorName().map(|name| name.to_string()), category.map(|category| category.to_string()), profile.elements())
+                (button, was)
+            });
+            let has_touchpad = buttons.objectForKey(ns_string!("Touchpad Button")).is_some();
+            let fingers = || [ns_string!("Touchpad 1"), ns_string!("Touchpad 2")].map(|finger| profile.dpads().objectForKey(finger));
+            let reading = Reading {
+                controller: controller.clone(),
+                axes: layout.axes.iter().filter_map(get).collect(),
+                buttons: layout.buttons.iter().filter_map(|name| get(name)?.downcast().ok()).collect(),
+                numbered: layout.numbered(),
+                fingers: has_touchpad.then(fingers),
+                motors: controller.haptics().map(Motors::of),
+                gestures: gestures.collect(),
+                feels: false,
+                felt: [None; 2],
+            };
+            Some((reading, layout))
+        }
+    }
+
+    /// What the controller is, and what it has.
+    pub fn info(&self, layout: &Layout) -> Info {
+        // SAFETY: properties of a controller the framework listed, on the main thread.
+        let (turns, moves, light) = unsafe {
+            let motion = self.controller.motion();
+            let (turns, moves) = motion.map_or((false, false), |motion| (motion.hasRotationRate(), motion.hasGravityAndUserAcceleration()));
+            (turns, moves, self.controller.light())
         };
-        let elements: Vec<_> = elements.allKeys().iter().filter_map(|key| Some((key.to_string(), elements.objectForKey(&key)?))).collect();
-        let kinds: Vec<_> = elements.iter().map(|(name, element)| (name.as_str(), Element::of(element))).collect();
-        let layout = Layout::of(name.as_deref(), category.as_deref(), &kinds, own)?;
-        let get = |name: &String| elements.iter().find(|(key, _)| key == name).map(|(_, element)| element.clone());
-        let reading = Reading {
-            axes: layout.axes.iter().filter_map(get).collect(),
-            buttons: layout.buttons.iter().filter_map(|name| get(name)?.downcast().ok()).collect(),
-            numbered: layout.numbered(),
-        };
-        Some((reading, layout))
+        let sensors = [(turns, Sensor::Gyroscope), (moves, Sensor::Accelerometer)];
+        let [rumble, trigger_rumble] = self.motors.as_ref().map_or([false; 2], Motors::places);
+        Info {
+            touchpads: self.fingers.iter().map(|fingers| fingers.len() as u8).collect(),
+            sensors: sensors.into_iter().filter(|(has, _)| *has).map(|(_, sensor)| SensorInfo { sensor, rate: 0.0 }).collect(),
+            rumble,
+            trigger_rumble,
+            light: if light.is_some() { Light::Color } else { Light::None },
+            ..layout.info()
+        }
     }
 
     /// What it holds now.
@@ -71,15 +110,87 @@ impl Reading {
             // SAFETY: as above.
             self.numbered.button(number, unsafe { button.isPressed() });
         }
-        self.numbered.pad()
+        let mut pad = self.numbered.pad();
+        for (number, finger) in self.fingers.iter().flatten().enumerate() {
+            let Some(finger) = finger else { continue };
+            // SAFETY: as above.
+            let (x, y) = unsafe { (finger.xAxis().value(), finger.yAxis().value()) };
+            // (One that is in the very middle isn't there.)
+            pad.touch(0, number, ((x, y) != (0.0, 0.0)).then(|| Finger { x: (1.0 + x) / 2.0, y: (1.0 - y) / 2.0, pressure: 1.0 }));
+        }
+        // SAFETY: as above.
+        if let Some((power, full)) = unsafe { self.controller.battery().map(|battery| (battery.batteryState(), battery.batteryLevel())) } {
+            let power = match power {
+                GCDeviceBatteryState::Discharging => Power::Battery,
+                GCDeviceBatteryState::Charging => Power::Charging,
+                GCDeviceBatteryState::Full => Power::Charged,
+                _ => Power::Unknown,
+            };
+            pad.set_battery(Battery { power, percent: (power != Power::Unknown).then(|| (full * 100.0).round() as u8) });
+        }
+        pad
     }
 
-    /// Have the controller this is of show whose it is, from 0, if it has lights for that.
-    pub fn show(&self, controller: &GCController, player: Option<u8>) {
-        // (The framework has no more than four.)
-        let player = player.filter(|player| *player < 4).map_or(GCControllerPlayerIndex::IndexUnset, |player| GCControllerPlayerIndex(player.into()));
-        // SAFETY: a property of a controller the framework listed, on the main thread.
-        unsafe { controller.setPlayerIndex(player) };
+    /// What its sensors feel, if that is wanted and has changed. The time is by any clock that only goes on.
+    pub fn felt(&mut self, now: Duration) -> impl Iterator<Item = Sensed> {
+        // SAFETY: values of what the framework gave out, on the main thread.
+        let felt = unsafe {
+            self.controller.motion().filter(|motion| self.feels && motion.sensorsActive()).map(|motion| {
+                let (turns, moves) = (motion.rotationRate(), motion.acceleration());
+                [
+                    motion.hasRotationRate().then(|| [turns.x, turns.z, -turns.y].map(|around| around as f32)),
+                    motion.hasGravityAndUserAcceleration().then(|| [moves.x, moves.y, moves.z].map(|along| -along as f32 * GRAVITY)),
+                ]
+            })
+        };
+        let last = &mut self.felt;
+        felt.into_iter().flatten().zip([Sensor::Gyroscope, Sensor::Accelerometer]).zip(last).filter_map(move |((felt, sensor), last)| {
+            let felt = felt.filter(|felt| *last != Some(*felt))?;
+            *last = Some(felt);
+            Some(Sensed { sensor, felt, at: now })
+        })
+    }
+
+    /// Do what is asked of the controller.
+    pub fn does(&mut self, ask: Ask) {
+        // SAFETY: properties of a controller the framework listed, on the main thread.
+        unsafe {
+            match (ask, &mut self.motors) {
+                // (The framework has no more than four.)
+                (Ask::Player(player), _) => {
+                    let player = player.filter(|player| *player < 4).map_or(GCControllerPlayerIndex::IndexUnset, |player| GCControllerPlayerIndex(player.into()));
+                    self.controller.setPlayerIndex(player);
+                }
+                (Ask::Rumble(strengths, _), Some(motors)) => motors.shake(strengths),
+                (Ask::RumbleTriggers(strengths, _), Some(motors)) => motors.shake_triggers(strengths),
+                (Ask::Light(color), _) => {
+                    if let Some(light) = self.controller.light() {
+                        let [red, green, blue] = color.map(|part| f32::from(part) / 255.0);
+                        light.setColor(&GCColor::initWithRed_green_blue(GCColor::alloc(), red, green, blue));
+                    }
+                }
+                (Ask::Sensors(wanted), _) => {
+                    (self.feels, self.felt) = (wanted, [None; 2]);
+                    if let Some(motion) = self.controller.motion() {
+                        motion.setSensorsActive(wanted);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        if self.feels {
+            self.does(Ask::Sensors(false));
+        }
+        self.does(Ask::Player(None));
+        for (button, was) in &self.gestures {
+            // SAFETY: as above.
+            unsafe { button.setPreferredSystemGestureState(*was) };
+        }
     }
 }
 
@@ -185,10 +296,11 @@ impl Layout {
         let axes: Vec<String> = used.iter().filter(|(_, kind)| matches!(kind, Element::Axis { analog: true } | Element::Button { analog: true })).map(|(name, _)| (*name).into()).collect();
         let buttons: Vec<String> = used.iter().filter(|(_, kind)| matches!(kind, Element::Button { .. })).map(|(name, _)| (*name).into()).collect();
         // (What it has is in the id where others have a version.)
-        let has = axes.iter().chain(&buttons).fold(crc16(0, tidy(name).as_bytes()), |crc, element| crc16(crc, element.as_bytes()));
+        let said = devices::full_name((0, 0), "", name);
+        let has = axes.iter().chain(&buttons).fold(crc16(0, said.as_bytes()), |crc, element| crc16(crc, element.as_bytes()));
         let guid = Guid::new(bus::BLUETOOTH, (id.0, id.1, has), None, Some(name), b'm', 4);
         let mapping = Mapping::find(own.iter().chain(GAME_CONTROLLER), guid).cloned().unwrap_or_else(|| mapping(guid, model, category, &axes, &buttons));
-        Some(Layout { axes, buttons, id, guid, mapping, model, name: tidy(name) })
+        Some(Layout { axes, buttons, id, guid, mapping, model, name: said })
     }
 
     /// What the controller is.
@@ -200,11 +312,6 @@ impl Layout {
     pub fn numbered(&self) -> Numbered {
         Numbered::new(&self.mapping, [self.axes.len(), self.buttons.len(), 0], &Numbered::rests(self.id, self.axes.len()))
     }
-}
-
-/// A name without spaces around it, or more than one between its words.
-fn tidy(name: &str) -> String {
-    name.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// Whether an element is another said a second way, or is for something else.

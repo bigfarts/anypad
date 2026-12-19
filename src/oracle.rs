@@ -207,6 +207,16 @@ impl Differ {
         same
     }
 
+    /// Whether something else is the same, which isn't a state.
+    #[cfg(target_os = "macos")]
+    pub fn also<T: PartialEq + std::fmt::Debug>(&mut self, when: impl FnOnce() -> String, sdl: T, ours: T) -> bool {
+        let same = sdl == ours;
+        if !same {
+            self.found.push(format!("  {}\n    SDL  {sdl:?}\n    ours {ours:?}", when()));
+        }
+        same
+    }
+
     pub fn done(self) {
         println!("{} {}, {} of them gamepads: {} states compared, {} differ", self.devices, self.what, self.there, self.states, self.found.len());
         self.found.iter().take(8).for_each(|how| println!("{how}"));

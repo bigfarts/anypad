@@ -7,7 +7,8 @@ use super::steam::Steam;
 use crate::devices::{self, PadType, System, UsbId};
 use crate::gamepad::{Ask, Info, Sensed};
 use crate::pads::Pad;
-use std::collections::{BTreeMap, HashMap};
+use crate::rumbles::Rumbles;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -206,78 +207,41 @@ impl Line {
     }
 }
 
-/// What is asked of a device's controllers, when it is time for it: a rumble is over after a while, and one that goes on
-/// is asked for again and again, as some controllers stop it by themselves.
+/// What is asked of a device's controllers, when it is time for it ([`Rumbles`]).
 #[derive(Default)]
 pub struct Asked {
-    /// By the controller's number, and whether it is the one in the triggers.
-    rumbles: BTreeMap<(u8, bool), Rumble>,
+    /// By the controller's number.
+    rumbles: Rumbles<u8>,
+    /// When their clock started.
+    start: Option<Instant>,
 }
-
-struct Rumble {
-    motors: [u16; 2],
-    over: Option<Instant>,
-    again: Instant,
-}
-
-/// How often a rumble that goes on is asked for again.
-const AGAIN: Duration = Duration::from_secs(2);
 
 impl Asked {
     /// What to do now. Once nobody wants the controllers any more, that is to stop what goes on.
     pub fn next(&mut self, line: &Line, now: Instant) -> Option<(u8, Ask)> {
         if !line.wanted() {
-            return self.rumbles.pop_first().map(|(of, rumble)| Rumble { motors: [0; 2], ..rumble }.ask(of));
+            return self.rumbles.stop_one();
         }
+        let now = now.saturating_duration_since(*self.start.get_or_insert(now));
         while let Some((which, ask)) = line.asked() {
-            let (motors, length, triggers) = match ask {
-                Ask::Rumble(motors, length) => (motors, length, false),
-                Ask::RumbleTriggers(motors, length) => (motors, length, true),
-                _ => return Some((which, ask)),
-            };
-            let of = (which, triggers);
-            let mut rumble = self.rumbles.remove(&of).unwrap_or(Rumble { motors: [0; 2], over: None, again: now + AGAIN });
-            let is_new = std::mem::replace(&mut rumble.motors, motors) != motors;
-            if is_new {
-                rumble.again = now + AGAIN;
-            }
-            rumble.over = now.checked_add(length);
-            let ask = rumble.ask(of);
-            if motors != [0; 2] {
-                self.rumbles.insert(of, rumble);
-            }
-            if is_new {
-                return Some(ask);
+            if let Some(ask) = self.rumbles.ask(which, ask, now) {
+                return Some((which, ask));
             }
         }
-        let is_over = |rumble: &Rumble| rumble.over.is_some_and(|over| now >= over);
-        let (of, rumble) = self.rumbles.iter_mut().find(|(_, rumble)| is_over(rumble) || now >= rumble.again)?;
-        let of = *of;
-        if is_over(rumble) {
-            return self.rumbles.remove(&of).map(|rumble| Rumble { motors: [0; 2], ..rumble }.ask(of));
-        }
-        rumble.again = now + AGAIN;
-        Some(rumble.ask(of))
+        self.rumbles.next(now)
     }
 
     /// When there is something to do by itself.
     pub fn due(&self) -> Option<Instant> {
-        self.rumbles.values().flat_map(|rumble| [Some(rumble.again), rumble.over]).flatten().min()
+        self.start?.checked_add(self.rumbles.due()?)
     }
 
     /// One of the controllers has gone, and what was asked of it is no longer wanted.
     pub fn forget(&mut self, line: &Line, which: u8) {
-        self.rumbles.retain(|(of, _), _| *of != which);
+        self.rumbles.forget(&which);
         if let Some(desk) = line.told.desks().get_mut(&line.key) {
             desk.asked.retain(|(of, _)| *of != which);
         }
-    }
-}
-
-impl Rumble {
-    fn ask(&self, (which, triggers): (u8, bool)) -> (u8, Ask) {
-        let length = self.over.map_or(Duration::MAX, |over| over.saturating_duration_since(self.again - AGAIN));
-        (which, if triggers { Ask::RumbleTriggers(self.motors, length) } else { Ask::Rumble(self.motors, length) })
     }
 }
 

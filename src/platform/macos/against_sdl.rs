@@ -3,24 +3,32 @@
 //!
 //! `tools/against-sdl/build-systems.sh` makes the SDL this asks.
 
-use crate::platform::apple::{Element as GcElement, Layout, place};
+use super::force_feedback::{Motors, has_motors};
 use super::iokit::{Element, Elements, NACON_UNLIMITED, mapping};
 use super::mappings::IOKIT;
+use crate::gamepad::{Ask, Sensor};
+use crate::platform::apple::Reading;
 use crate::platform::apple::mappings::GAME_CONTROLLER;
 use crate::devices::{Kind, kind};
 use crate::drivers::hid::Listed;
 use crate::devices::ids::*;
 use crate::mapping::numbered::Numbered;
-use crate::oracle::{Dice, Differ, Oracle, named, needs, state};
+use crate::oracle::{Dice, Differ, Oracle, in_words, named, near, needs, state};
 use crate::drivers::reader::Reader;
 use crate::drivers::steam::Steam;
+use objc2::rc::Retained;
+use objc2_game_controller::GCController;
 use std::collections::HashSet;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// A HID device: what it is, and each element's type, ends and value, and which it is a child of.
 #[derive(Clone, Debug, Default)]
 struct Hid {
     info: Listed,
     first: u16,
+    motors: bool,
     elements: Vec<Made>,
 }
 
@@ -75,8 +83,9 @@ impl Made {
 
 impl Hid {
     fn line(&self) -> String {
-        let Hid { info, first, elements } = self;
-        let mut line = format!("hid\t{}\t{}\t{}\t{first}\t{}\t{}\t{}", info.id.0, info.id.1, info.version, u8::from(info.version == 0), info.maker, info.product);
+        let Hid { info, first, motors, elements } = self;
+        let has = u8::from(info.version == 0) | u8::from(*motors) << 1;
+        let mut line = format!("hid\t{}\t{}\t{}\t{first}\t{has}\t{}\t{}", info.id.0, info.id.1, info.version, info.maker, info.product);
         for Made { page, usage, kind, low, high, at, parent } in elements {
             line += &format!("\t{page},{usage},{kind},{low},{high},{at},{parent}");
         }
@@ -114,7 +123,7 @@ fn of_mapping(mapping: &crate::mapping::Mapping, dice: &mut Dice) -> Hid {
     elements.extend((0..axes.max(2) as u32).map(|axis| if axis < 9 { Made::axis(1, 0x30 + axis, dice) } else { Made::axis(2, [0xba, 0xbb, 0xc4, 0xc5][axis as usize - 9], dice) }));
     elements.extend((0..hats).map(|_| Made::hat(dice)));
     let product = mapping.crc.map_or("A Pad".into(), named);
-    Hid { info: Listed { id: (info.vendor, info.product), version: info.version, product, ..Listed::default() }, first: 5, elements }
+    Hid { info: Listed { id: (info.vendor, info.product), version: info.version, product, ..Listed::default() }, first: 5, motors: false, elements }
 }
 
 /// One whose elements are in any order, and below one another. (Only one with a mapping is a gamepad.)
@@ -231,11 +240,69 @@ const NAMES: [&str; 12] = [
     "A, Pad", "Nintendo GameCube Controller Adapter",
 ];
 
+/// What of the framework's the oracle makes up (tools/against-sdl/macos/made-up.h), for this too.
+struct MadeUp {
+    controller: unsafe extern "C" fn(*const c_char) -> *mut GCController,
+    set: unsafe extern "C" fn(*const c_char),
+    did: unsafe extern "C" fn() -> *const c_char,
+    stop: unsafe extern "C" fn(),
+    /// There is one of each.
+    _only: MutexGuard<'static, ()>,
+}
+
+impl MadeUp {
+    fn given() -> MadeUp {
+        static ONE: Mutex<()> = Mutex::new(());
+        unsafe extern "C" {
+            fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+        }
+        // (That is the one for any library that is loaded.)
+        let of = |name: &CStr| {
+            // SAFETY: a name that ends in a zero.
+            let of = unsafe { dlsym(std::ptr::without_provenance_mut(-2_isize as usize), name.as_ptr()) };
+            assert!(!of.is_null(), "DYLD_INSERT_LIBRARIES is the library made beside the program with SDL");
+            of
+        };
+        // SAFETY: functions of these types, by their names.
+        unsafe {
+            MadeUp {
+                controller: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char) -> *mut GCController>(of(c"made_up_controller")),
+                set: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char)>(of(c"made_up_set")),
+                did: std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> *const c_char>(of(c"made_up_did")),
+                stop: std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(of(c"made_up_stop")),
+                _only: ONE.lock().unwrap_or_else(PoisonError::into_inner),
+            }
+        }
+    }
+
+    fn controller(&self, line: &str) -> Retained<GCController> {
+        let line = CString::new(line).unwrap();
+        // SAFETY: a controller that isn't the caller's to let go of, so it is held here too.
+        unsafe { Retained::retain((self.controller)(line.as_ptr())) }.unwrap()
+    }
+
+    fn set(&self, line: &str) {
+        let line = CString::new(line).unwrap();
+        // SAFETY: a line that ends in a zero.
+        unsafe { (self.set)(line.as_ptr()) };
+    }
+
+    fn did(&self) -> String {
+        // SAFETY: text that ends in a zero, and is there till the next call.
+        unsafe { CStr::from_ptr((self.did)()) }.to_str().unwrap().into()
+    }
+}
+
+/// What else a controller may have, each with one number. A finger is in two places, and a sensor says three.
+const MORE: [&[&str]; 7] =
+    [&["f1x", "f1y"], &["f2x", "f2y"], &["rx", "ry", "rz"], &["gx", "gy", "gz"], &["plevel", "pstate"], &["c"], &["hHandles", "hTriggers", "hDefault"]];
+
 #[test]
 #[ignore = "needs SDL: tools/against-sdl/build-systems.sh"]
 fn game_controllers() {
-    let (mut oracle, mut dice) = (Oracle::given(), Dice::NEW);
-    let (mut differ, mut seen) = (Differ::new("of the framework's"), HashSet::new());
+    let (mut oracle, made_up, mut dice) = (Oracle::given(), MadeUp::given(), Dice::NEW);
+    let (mut differ, mut seen, start) = (Differ::new("of the framework's"), HashSet::new(), Instant::now());
+    let (mut asked, mut felt) = (0, 0);
     for number in 0..3000 {
         differ.devices += 1;
         // Mostly what the framework has for all of them, and sometimes anything.
@@ -244,60 +311,154 @@ fn game_controllers() {
         let (axes, ends, pads) = (pick(&AXES, 3), pick(&ENDS, 3), pick(&PADS, 2));
         let mut buttons = pick(&BUTTONS[..14], 4);
         buttons.extend(BUTTONS[14..].iter().filter(|_| dice.below(4) == 0));
-        let mut elements: Vec<(&str, GcElement)> = axes.into_iter().map(|name| (name, GcElement::Axis { analog: dice.below(20) != 0 })).collect();
-        elements.extend(ends.into_iter().map(|name| (name, GcElement::Button { analog: name.contains("Thumbstick") || dice.below(20) == 0 })));
-        elements.extend(buttons.into_iter().map(|name| (name, GcElement::Button { analog: name.contains("Trigger") != (dice.below(20) == 0) })));
-        elements.extend(pads.into_iter().map(|name| (name, GcElement::Other)));
+        // (A letter for what each is comes first, in capitals if it is analog.)
+        let kind = |kind: char, analog: bool| if analog { kind.to_ascii_uppercase() } else { kind };
+        let mut parts: Vec<String> = axes.into_iter().map(|name| format!("{}{name}", kind('a', dice.below(20) != 0))).collect();
+        parts.extend(ends.into_iter().map(|name| format!("{}{name}", kind('b', name.contains("Thumbstick") || dice.below(20) == 0))));
+        parts.extend(buttons.into_iter().map(|name| format!("{}{name}", kind('b', name.contains("Trigger") != (dice.below(20) == 0)))));
+        parts.extend(pads.into_iter().map(|name| format!("o{name}")));
+        parts.extend(MORE.into_iter().filter(|_| dice.below(3) != 0).flatten().map(|part| (*part).into()));
         // (The Backbone One is no pair of Joy-Cons.)
         let (category, name) = match (dice.one(&CATEGORIES), dice.one(&NAMES)) {
             (category, "Backbone One") if category.contains("Switch") => ("MFi", "Backbone One"),
             both => both,
         };
-        let layout = Layout::of((!name.is_empty()).then_some(name), Some(category), &elements, &[]);
+        let line = format!("gc\t{category}\t{name}\t{}", parts.join("\t"));
+        let controller = made_up.controller(&line);
+        let mut ours = Reading::of(&controller, &[]);
         // (SDL keeps the mapping it makes, and uses it for another that has the same id by chance.)
-        if layout.as_ref().is_some_and(|layout| !seen.insert(layout.mapping.id.with_crc(0).0)) {
+        if ours.as_ref().is_some_and(|(_, layout)| !seen.insert(layout.mapping.id.with_crc(0).0)) {
             continue;
         }
-        let kinds = elements.iter().map(|(name, kind)| {
-            let letter = match kind {
-                GcElement::Axis { analog: true } => 'A',
-                GcElement::Axis { .. } => 'a',
-                GcElement::Button { analog: true } => 'B',
-                GcElement::Button { .. } => 'b',
-                GcElement::Other => 'o',
-            };
-            format!("\t{letter}{name}")
-        });
-        let mut sdl = oracle.ask(&format!("gc\t{category}\t{name}{}", kinds.collect::<String>()));
+        let mut sdl = oracle.ask(&line);
         let is_there = sdl.is_some();
         differ.there += usize::from(is_there);
-        let mut ours = layout.as_ref().map(Layout::numbered);
-        let mut values = vec![0.0_f32; elements.len()];
-        let mut read = |values: &[f32]| {
-            let (layout, numbered) = (layout.as_ref()?, ours.as_mut()?);
-            let value = |name: &String| values[elements.iter().position(|(element, _)| element == name).unwrap()];
-            layout.axes.iter().enumerate().for_each(|(number, name)| numbered.axis(number, place(value(name))));
-            layout.buttons.iter().enumerate().for_each(|(number, name)| numbered.button(number, value(name) > 0.0));
-            Some(state(&numbered.pad()))
-        };
-        let mut now = read(&values);
+        if let Some((ours, layout)) = &mut ours {
+            ours.does(Ask::Player(Some(0)));
+            // (SDL's version is what its parts' names come to, which its id has here too. And no name has a comma there.)
+            let says = oracle.say("i");
+            let mut says: Vec<&str> = says.split('\t').collect();
+            says[4] = "0";
+            if !differ.also(|| format!("{number}: {line}"), says.join("\t"), in_words(&ours.info(layout)).replacen(',', " ", 1)) {
+                assert_eq!(oracle.ask("gone"), None);
+                continue;
+            }
+        }
+        let mut values = vec![0.0_f32; parts.len()];
+        let mut last = [None; 2];
         for round in 0..40 {
-            if !differ.same(|| format!("{number}, {round}: {category}, {name}: {elements:?} at {values:?}"), sdl, now) || !is_there {
+            let when = || format!("{number}, {round}: {line} at {values:?}");
+            let now = ours.as_mut().map(|(ours, _)| state(&ours.pad()));
+            // (SDL says what it feels every time, and this only what has changed.)
+            let says = [Sensor::Gyroscope, Sensor::Accelerometer].map(|sensor| sdl.as_ref()?.felt.iter().rfind(|felt| felt.sensor == sensor).map(|felt| felt.felt));
+            for sensed in ours.iter_mut().flat_map(|(ours, _)| ours.felt(start.elapsed())) {
+                last[usize::from(sensed.sensor == Sensor::Accelerometer)] = Some(sensed.felt);
+                felt += 1;
+            }
+            let feel_same = says.iter().zip(&last).all(|(sdl, ours)| match (sdl, ours) {
+                (Some(sdl), Some(ours)) => near(*sdl, *ours),
+                (None, None) => true,
+                _ => false,
+            });
+            if !differ.same(when, sdl.clone(), now) || !differ.also(when, says, if feel_same { says } else { last }) || !is_there {
                 break;
             }
-            let one = dice.below(elements.len());
+            if dice.below(4) == 0 {
+                let mut strength = || dice.one(&[0, 1, 0x3fff, 0x8000, 0xffff]);
+                let two = [strength(), strength()];
+                let color = [0; 3].map(|_| dice.roll() as u8);
+                let (line, ask) = match dice.below(5) {
+                    0 => (format!("m {} {} 60000", two[0], two[1]), Ask::Rumble(two, Duration::from_mins(1))),
+                    // (SDL forgets that they shake, so it doesn't stop them.)
+                    1 if two == [0; 2] => continue,
+                    1 => (format!("t {} {} 60000", two[0], two[1]), Ask::RumbleTriggers(two, Duration::from_mins(1))),
+                    2 => (format!("c {} {} {}", color[0], color[1], color[2]), Ask::Light(color)),
+                    3 => {
+                        let on = dice.below(3) != 0;
+                        if !on {
+                            last = [None; 2];
+                        }
+                        (format!("s {}", u8::from(on)), Ask::Sensors(on))
+                    }
+                    _ => {
+                        let player = dice.below(4) as u8;
+                        (format!("p {player}"), Ask::Player(Some(player)))
+                    }
+                };
+                sdl = oracle.ask(&line);
+                ours.as_mut().unwrap().0.does(ask);
+                asked += 1;
+                if !differ.also(|| format!("{number}, {round}: {line}"), oracle.say("did"), made_up.did()) {
+                    break;
+                }
+                continue;
+            }
+            let one = dice.below(parts.len());
             let any = dice.below(2001) as f32 / 1000.0 - 1.0;
-            values[one] = match elements[one].1 {
-                GcElement::Axis { .. } => dice.one(&[-1.0, 0.0, 1.0, any, any]),
-                GcElement::Button { analog: true } => dice.one(&[0.0, 1.0, any.abs()]),
+            values[one] = match parts[one].split_at(1) {
+                ("a" | "A" | "f", _) => dice.one(&[-1.0, 0.0, 1.0, any, any]),
+                ("B", _) => dice.one(&[0.0, 1.0, any.abs()]),
+                ("r" | "g", _) => any * 4.0,
+                ("p", "level") => any.abs(),
+                ("p", _) => dice.one(&[-1.0, 0.0, 1.0, 2.0]),
                 _ => dice.below(2) as f32,
             };
-            let said: String = values.iter().map(|value| format!("\t{value}")).collect();
-            (sdl, now) = (oracle.ask(&format!("set{said}")), read(&values));
+            let said = values.iter().fold("set".into(), |line, value| format!("{line}\t{value}"));
+            made_up.set(&said);
+            sdl = oracle.ask(&said);
         }
         assert_eq!(oracle.ask("gone"), None);
+        // It shakes again if the system has stopped it (SDL's doesn't), and is as it was once nobody reads it.
+        let Some((mut ours, _)) = ours else { continue };
+        let shakes = || made_up.did().contains("HapticContinuous");
+        ours.does(Ask::Rumble([1, 0], Duration::MAX));
+        let does = shakes();
+        // SAFETY: a function of no arguments.
+        unsafe { (made_up.stop)() };
+        assert!(!shakes());
+        ours.does(Ask::Rumble([1, 0], Duration::MAX));
+        assert_eq!(shakes(), does);
+        drop(ours);
+        let gestures = parts.iter().filter(|part| part.eq_ignore_ascii_case("bButton Home") || part.eq_ignore_ascii_case("bButton Share")).count();
+        let left = made_up.did();
+        assert!(left.starts_with("player -1, ") && left.ends_with(&format!("sensors 0, gestures {gestures}")), "{left}");
     }
     differ.done();
+    println!("  and {asked} things asked of them, and {felt} felt");
     // (None of the others can be had since macOS 11. What an id says one has is of the framework before that.)
     assert_eq!(GAME_CONTROLLER.iter().filter(|mapping| mapping.id.driver() == b'm' && mapping.id.0[15] == 4).count(), 6);
+}
+
+/// The motors of a joystick that the ForceFeedback framework has.
+#[test]
+#[ignore = "needs SDL: tools/against-sdl/build-systems.sh"]
+fn motors() {
+    /// The service that has some (tools/against-sdl/macos/made-up.h).
+    const WITH_MOTORS: u32 = 77;
+    let (mut oracle, made_up, mut dice) = (Oracle::given(), MadeUp::given(), Dice::NEW);
+    let mut hid = of_mapping(&IOKIT[0], &mut dice);
+    for has in [true, false] {
+        hid.motors = has;
+        assert!(oracle.ask(&hid.line()).is_some());
+        assert_eq!(oracle.say("i").split('\t').nth(9), Some(if has { "10000" } else { "00000" }));
+        let service = if has { WITH_MOTORS } else { 0 };
+        assert_eq!(has_motors(service), has);
+        let mut ours = has.then(|| Motors::new(service).unwrap());
+        let mut last = [0; 2];
+        for _ in 0..300 {
+            let strengths = [0; 2].map(|_: u16| dice.one(&[0, 1, 2, 3, 0x3fff, 0x8000, 0xffff, 777]));
+            if std::mem::replace(&mut last, strengths) == strengths {
+                continue;
+            }
+            oracle.ask(&format!("m {} {} 60000", strengths[0], strengths[1]));
+            if let Some(ours) = &mut ours {
+                ours.shake(strengths).unwrap();
+                let wave = |did: String| did.split_once("sine").map(|(_, wave)| wave.to_owned());
+                assert_eq!(wave(oracle.say("did")), wave(made_up.did()));
+            }
+        }
+        drop(ours);
+        assert!(!made_up.did().contains("sine"));
+        assert_eq!(oracle.ask("gone"), None);
+    }
 }

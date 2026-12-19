@@ -6,7 +6,7 @@ license = "MPL-2.0 AND Zlib"
 description = "Gamepads in pure Rust, with one API on every system"
 publish = false
 
-[target.'cfg(not(any(target_os = "ios", target_arch = "wasm32")))'.dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 log = "0.4"
 
 # The browser's Gamepad API.
@@ -18,16 +18,31 @@ web-sys = { version = "0.3", features = ["Gamepad", "GamepadButton", "GamepadMap
 # iOS's GameController framework (and macOS's, the same one: the iOS backend's test runs there).
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSString"] }
+block2 = "0.6"
+objc2-core-haptics = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "CHHapticEngine",
+    "CHHapticEvent",
+    "CHHapticParameter",
+    "CHHapticPattern",
+    "CHHapticPatternPlayer",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSSet", "NSString"] }
 objc2-game-controller = { version = "0.3", default-features = false, features = [
     "std",
+    "GCColor",
     "GCController",
     "GCControllerAxisInput",
     "GCControllerButtonInput",
     "GCControllerDirectionPad",
     "GCControllerElement",
     "GCDevice",
+    "GCDeviceBattery",
+    "GCDeviceHaptics",
+    "GCDeviceLight",
     "GCExtendedGamepad",
+    "GCMotion",
     "GCPhysicalInputProfile",
 ] }
 
@@ -38,7 +53,7 @@ nusb = "0.2"
 
 # macOS's HID devices.
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDate", "CFDictionary", "CFNumber", "CFRunLoop", "CFString", "CFUUID"] }
 objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "hid", "libc", "objc2"] }
 
 # Windows's HID devices, DirectInput and XInput.

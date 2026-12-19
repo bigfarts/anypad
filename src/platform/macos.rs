@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod against_sdl;
+mod force_feedback;
 mod game_controller;
 mod iokit;
 #[rustfmt::skip]

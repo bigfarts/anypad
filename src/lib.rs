@@ -43,6 +43,7 @@ mod mapping;
 mod oracle;
 mod pads;
 mod platform;
+mod rumbles;
 
 pub use gamepad::{Battery, Connection, Finger, Gamepad, Guid, Info, Label, Light, PadType, Power, Sensed, Sensor, SensorInfo};
 
