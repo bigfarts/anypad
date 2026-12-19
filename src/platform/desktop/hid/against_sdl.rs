@@ -66,13 +66,15 @@ struct Case {
     upright: bool,
     /// How far its triggers may be from SDL's, in 32767ths.
     triggers: u32,
+    /// Whether it says something as soon as it is there.
+    talks: bool,
     report: Report,
 }
 
 impl Case {
     fn new(what: &'static str, id: UsbId, bluetooth: bool, report: Report) -> Case {
         let info = Info { id, bluetooth, version: 0x100, usage: (1, 5), product: "Controller".into(), ..Info::default() };
-        Case { what, info, script: Script::default(), upright: false, triggers: 2, report }
+        Case { what, info, script: Script::default(), upright: false, triggers: 2, talks: true, report }
     }
 
     fn named(mut self, name: &str) -> Case {
@@ -87,6 +89,12 @@ impl Case {
 
     fn upright(mut self) -> Case {
         self.upright = true;
+        self
+    }
+
+    /// With nothing to say at first.
+    fn quiet(mut self) -> Case {
+        self.talks = false;
         self
     }
 
@@ -317,6 +325,53 @@ fn sinput() -> Vec<Case> {
     ]
 }
 
+fn valve() -> Vec<Case> {
+    const DONGLE: UsbId = (VENDOR_VALVE, PRODUCT_VALVE_STEAM_CONTROLLER_DONGLE);
+    const SECOND_DONGLE: UsbId = (VENDOR_VALVE, PRODUCT_VALVE_STEAM_PROTEUS_DONGLE);
+    // (The triggers' numbers have 15 bits.)
+    fn small(mut report: Vec<u8>, highs: [usize; 2]) -> Vec<u8> {
+        highs.into_iter().for_each(|high| report[high] &= 0x7f);
+        report
+    }
+    let mut attributes = [0; 65];
+    attributes[1] = 0x83;
+    let first: Report = |dice| anyhow(dice, 64, &[1, 0, 1, 60]);
+    let second: Report = |dice| {
+        let number = [0x42, 0x45, 0x47][dice.roll() as usize % 3];
+        small(anyhow(dice, 54, &[number]), [7, 9])
+    };
+    let mut pieces = [0; 21];
+    pieces[..4].copy_from_slice(&[3, 3, 0xc0, 0x83]);
+    vec![
+        Case::new("Steam Controller", (VENDOR_VALVE, 0x1102), false, first).interface(2).has(&attributes),
+        Case::new("Steam Controller's dongle", DONGLE, false, |dice| match dice.roll() % 16 {
+            0 => vec![1, 0, 3, 1, 1],
+            1 => vec![1, 0, 3, 1, 2],
+            _ => anyhow(dice, 64, &[1, 0, 1, 60]),
+        })
+        .interface(1)
+        .has(&attributes)
+        // (SDL takes the first report only for whether there is a controller, and ours has its state too.)
+        .quiet(),
+        Case::new("Steam Controller, Bluetooth", (VENDOR_VALVE, 0x1106), true, |dice| {
+            let which = [0xc0, 0xc0, 0xc0, 0xc0, 0x80, 0xc1, 0x00, 0xc2][dice.roll() as usize % 8];
+            let mut report = anyhow(dice, 20, &[3, which]);
+            // (Only as much as fits in one.)
+            (report[2], report[3]) = (report[2] & 0xb0 | 4, report[3] & 0xfe);
+            report
+        })
+        .has(&pieces),
+        Case::new("Steam Deck", (VENDOR_VALVE, 0x1205), false, |dice| small(anyhow(dice, 64, &[1, 0, 9, 64]), [45, 47])),
+        Case::new("Steam Controller 2", (VENDOR_VALVE, 0x1302), false, second),
+        Case::new("Steam Controller 2's dongle", SECOND_DONGLE, false, |dice| match dice.roll() % 16 {
+            0 => vec![0x79, 1],
+            1 => vec![0x46, 2],
+            _ => small(anyhow(dice, 46, &[0x42]), [7, 9]),
+        })
+        .interface(2),
+    ]
+}
+
 fn others() -> Vec<Case> {
     const SHIELD: [UsbId; 2] = [(VENDOR_NVIDIA, PRODUCT_NVIDIA_SHIELD_CONTROLLER_V103), (VENDOR_NVIDIA, PRODUCT_NVIDIA_SHIELD_CONTROLLER_V104)];
     let whole_8bitdo: Report = |dice| around::<1>(dice, 34, &[4]);
@@ -420,11 +475,11 @@ fn holds(bench: &Bench, upright: bool) -> Option<(Vec<Button>, [i32; 6])> {
 fn against_sdl() {
     let program = std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program tools/against-sdl/build.sh made");
     let mut failed = false;
-    for case in [playstation(), playstation_3(), switch(), xbox_one(), flydigi(), sinput(), others()].into_iter().flatten() {
+    for case in [playstation(), playstation_3(), switch(), xbox_one(), flydigi(), sinput(), valve(), others()].into_iter().flatten() {
         let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
-        let first = [(case.report)(&mut dice)];
+        let first: Vec<_> = case.talks.then(|| (case.report)(&mut dice)).into_iter().collect();
         let mut oracle = Oracle::new(&program, &case, &first);
-        let Case { what, info, script, upright, triggers, report } = case;
+        let Case { what, info, script, upright, triggers, report, .. } = case;
         let mut bench = Bench::new(info, script, &first);
         assert!(bench.found.is_some(), "{what}: no driver");
 

@@ -9,6 +9,7 @@ mod plain;
 mod playstation;
 mod playstation3;
 mod sinput;
+mod steam_controller;
 mod switch;
 mod xbox360;
 mod xbox_one;
@@ -24,7 +25,7 @@ use controller::{Controller, Gone};
 use std::time::Duration;
 
 /// Every kind of controller with a driver, in the order they are asked.
-const DRIVERS: [&Kind; 16] = [
+const DRIVERS: [&Kind; 19] = [
     &plain::LUNA,
     &plain::SHIELD,
     &playstation3::DUALSHOCK_3,
@@ -32,7 +33,10 @@ const DRIVERS: [&Kind; 16] = [
     &playstation::DUALSHOCK_4,
     &playstation::DUALSENSE,
     &plain::STADIA,
+    &steam_controller::FIRST,
     &plain::HORI,
+    &steam_controller::DECK,
+    &steam_controller::SECOND,
     &switch::SWITCH,
     &xbox360::WIRED,
     &xbox360::WIRELESS,
@@ -88,11 +92,23 @@ impl Info {
         }
     }
 
-    /// Whether it says it is something to play with. (Valve's and Flydigi's pads say they are something else.)
+    /// Whether it says it is something to play with. Nothing else is opened: macOS asks its user before a program may
+    /// read a keyboard.
     fn for_games(&self) -> bool {
-        matches!(self.id.0, VENDOR_VALVE | VENDOR_FLYDIGI_V1 | VENDOR_FLYDIGI_V2)
-            || (matches!(self.usage.0, 0 | USAGEPAGE_GENERIC_DESKTOP)
-                && matches!(self.usage.1, 0 | USAGE_GENERIC_JOYSTICK | USAGE_GENERIC_GAMEPAD | USAGE_GENERIC_MULTIAXISCONTROLLER))
+        let (page, usage) = self.usage;
+        match self.id.0 {
+            _ if page == 0 => matches!(usage, 0 | USAGE_GENERIC_JOYSTICK | USAGE_GENERIC_GAMEPAD | USAGE_GENERIC_MULTIAXISCONTROLLER),
+            // (These say they are something of their own, beside their mouse and keyboard. Over Bluetooth it is all one.)
+            VENDOR_VALVE => {
+                let mouse = page == USAGEPAGE_GENERIC_DESKTOP && matches!(usage, USAGE_GENERIC_KEYBOARD | USAGE_GENERIC_MOUSE);
+                !mouse || (self.bluetooth && !cfg!(windows))
+            }
+            VENDOR_FLYDIGI_V1 | VENDOR_FLYDIGI_V2 => page == USAGEPAGE_VENDOR_FLYDIGI,
+            _ => {
+                page == USAGEPAGE_GENERIC_DESKTOP
+                    && matches!(usage, USAGE_GENERIC_JOYSTICK | USAGE_GENERIC_GAMEPAD | USAGE_GENERIC_MULTIAXISCONTROLLER)
+            }
+        }
     }
 }
 
@@ -188,6 +204,7 @@ mod tests {
         let usage = |id, usage| Info { id, usage, ..Info::default() }.for_games();
         assert!(usage((VENDOR_SONY, 1), (1, 5)) && usage((VENDOR_SONY, 1), (0, 0)));
         assert!(!usage((VENDOR_SONY, 1), (1, 6)) && !usage((VENDOR_SONY, 1), (0xff00, 5)));
-        assert!(usage((VENDOR_VALVE, 1), (0xff00, 1)));
+        assert!(usage((VENDOR_VALVE, 1), (0xff00, 1)) && !usage((VENDOR_VALVE, 1), (1, 6)) && !usage((VENDOR_VALVE, 1), (1, 2)));
+        assert!(usage((VENDOR_FLYDIGI_V2, 1), (USAGEPAGE_VENDOR_FLYDIGI, 1)) && !usage((VENDOR_FLYDIGI_V2, 1), (1, 5)));
     }
 }
