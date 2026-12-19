@@ -1,5 +1,6 @@
 //! Flydigi's Apex and Vader controllers, by the protocol of their own that has all their buttons.
 
+use super::controller::{EVER, Heard};
 use super::plain::{resting, run};
 use super::{Controller, Gone, Kind, bytes, dpad, place, press, sticks, triggers};
 use crate::Button::{self, *};
@@ -14,7 +15,7 @@ pub(super) const FLYDIGI: Kind = Kind {
         (VENDOR_FLYDIGI_V2, PRODUCT_FLYDIGI_V2_APEX | PRODUCT_FLYDIGI_V2_VADER) => true,
         _ => false,
     },
-    run: |controller| if controller.info.id.0 == VENDOR_FLYDIGI_V1 { first(controller) } else { second(controller) },
+    run: |controller| if controller.listed.id.0 == VENDOR_FLYDIGI_V1 { first(controller) } else { second(controller) },
 };
 
 /// How long one may take to answer.
@@ -66,7 +67,7 @@ fn first(controller: &mut Controller) -> Result<(), Gone> {
             break;
         }
     }
-    let more = more(answer.map_or(0, |answer| answer[3]), &controller.info.name());
+    let more = more(answer.map_or(0, |answer| answer[3]), &controller.listed.name());
     let serial = answer.map(|answer| super::address(answer[5..9].iter().copied()));
     run(controller, serial, None, |pad, report| {
         let [0x04, 0xfe, _, _, _, _, _, paddles, guide, first, second] = bytes(report, 0)? else { return None };
@@ -89,7 +90,7 @@ const TAKEN: Duration = Duration::from_secs(30);
 
 /// The Apex 5 and the Vader 5 Pro, which give another program than Flydigi's their buttons if its user lets them.
 fn second(controller: &mut Controller) -> Result<(), Gone> {
-    let product = controller.info.id.1;
+    let product = controller.listed.id.1;
     // (A Vader doesn't number its reports.)
     let number = if product == PRODUCT_FLYDIGI_V2_VADER { 0 } else { 3 };
     let ask = |command: &[u8]| [&[number, 0x5a, 0xa5], command].concat();
@@ -106,11 +107,11 @@ fn second(controller: &mut Controller) -> Result<(), Gone> {
     let Some(answer) = answer else { return Ok(()) };
     let least = if product == PRODUCT_FLYDIGI_V2_VADER { 0x7141 } else { 0x7031 };
     if u16::from_be_bytes([answer[15], answer[16]]) < least {
-        log::warn!("gamepad: {} needs newer firmware to be read", controller.info.name());
+        log::warn!("gamepad: {} needs newer firmware to be read", controller.listed.name());
         return Ok(());
     }
-    let more = more(answer[5], &controller.info.name());
-    controller.found(None);
+    let more = more(answer[5], &controller.listed.name());
+    controller.found(controller.info());
     let _ = controller.write(&status);
 
     let (mut here, mut pad, mut due) = (false, Pad::default(), controller.now());
@@ -120,11 +121,15 @@ fn second(controller: &mut Controller) -> Result<(), Gone> {
             let _ = controller.write(&info);
             due = controller.now() + TAKEN;
         }
-        let wait = if here { ANSWERS.min(due - controller.now()) } else { Duration::MAX };
-        // (If it has gone quiet, it may have to be taken again.)
-        let Some(report) = controller.read(wait)? else {
-            due = controller.now();
-            continue;
+        let wait = if here { ANSWERS.min(due - controller.now()) } else { EVER };
+        let report = match controller.attend(wait, |report| Some(report.to_vec()))? {
+            Heard::Said(report) => report,
+            Heard::Asked(..) => continue,
+            // (If it has gone quiet, it may have to be taken again.)
+            Heard::Nothing => {
+                due = controller.now();
+                continue;
+            }
         };
         let lets = match packet(&report) {
             Some([_, _, INPUT, said @ ..]) if here => {

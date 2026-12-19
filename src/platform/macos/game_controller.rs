@@ -6,19 +6,20 @@
 //! these.
 
 use crate::platform::apple::{self, Model, Reading};
-use crate::drivers::reader::{Line, News, Reader};
+use crate::drivers::reader::{Asked, Line, News, Reader};
+use crate::gamepad::Ask;
 use crate::devices::{PadType, System, UsbId};
 use crate::drivers::roster::Twins;
 use crate::devices::ids::*;
 use crate::pads::Pad;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::{ClassType, msg_send};
-use objc2_core_foundation::{CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, CFRunLoopObserverContext, kCFRunLoopCommonModes};
+use objc2_core_foundation::{CFRetained, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, CFRunLoopObserverContext, kCFRunLoopCommonModes};
 use objc2_game_controller::GCController;
 use objc2_io_kit::IOHIDDevice;
 use std::ffi::c_void;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Whether the framework has a driver for a HID device.
 pub(super) fn reads(device: &IOHIDDevice) -> bool {
@@ -87,10 +88,25 @@ impl Watching {
         for (controller, told) in &mut self.controllers {
             let Some(told) = told else { continue };
             told.look();
-            if let Some(player) = told.line.player(0) {
-                told.reading.show(controller, player);
+            while let Some((_, ask)) = told.asked.next(&told.line, Instant::now()) {
+                if let Ask::Player(player) = ask {
+                    told.reading.show(controller, player);
+                }
             }
         }
+    }
+}
+
+/// The main thread's run loop.
+struct Main(CFRetained<CFRunLoop>);
+
+// SAFETY: it may be woken up from any thread, which is all this is used for there.
+unsafe impl Send for Main {}
+unsafe impl Sync for Main {}
+
+impl Main {
+    fn wake(&self) {
+        self.0.wake_up();
     }
 }
 
@@ -98,6 +114,7 @@ impl Watching {
 struct Told {
     reading: Reading,
     held: Option<Pad>,
+    asked: Asked,
     line: Line,
 }
 
@@ -109,8 +126,11 @@ impl Told {
             return None;
         }
         let line = reader.line();
-        line.tell(0, News::BySystem { twins: twins(layout.model, &layout.name) });
-        Some(Told { reading, held: None, line })
+        if let Some(main) = CFRunLoop::main().map(Main) {
+            line.ring_with(Arc::new(move || main.wake()));
+        }
+        line.tell(0, News::BySystem { info: layout.info().into(), twins: twins(layout.model, &layout.name) });
+        Some(Told { reading, held: None, asked: Asked::default(), line })
     }
 
     /// Tell what it holds, if that has changed.
@@ -272,7 +292,8 @@ mod tests {
             told.take().into_iter().map(|sent| sent.news).collect::<Vec<_>>()
         };
         let mut pad = Pad::default();
-        assert_eq!(look(), [News::BySystem { twins: twins(Model::Xbox, "") }, News::Holds(pad)]);
+        let [News::BySystem { info, .. }, News::Holds(held)] = &look()[..] else { panic!() };
+        assert_eq!((&*info.name, &info.buttons[..], *held), ("Xbox One Wireless Controller", &[Button::Guide][..], pad));
         assert_eq!(look(), []);
         button.ivars().0.set(1.0);
         axis.ivars().0.set(-1.0);

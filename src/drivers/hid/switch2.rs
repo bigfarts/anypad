@@ -2,10 +2,11 @@
 //! the commands they take beside their HID interface, and say nothing before. (There is no SDL driver for them over
 //! Bluetooth, and none here.)
 
-use super::controller::LOOKS;
+use super::controller::{EVER, Heard};
 use super::switch::lights;
-use super::{Controller, Gone, Half, Info, Kind, STICKS, TRIGGERS, bytes, place, press, trigger_buttons, twelves};
+use super::{Controller, Gone, Half, Listed, Kind, STICKS, TRIGGERS, bytes, place, press, trigger_buttons, twelves};
 use crate::devices::ids::*;
+use crate::gamepad::Ask;
 use crate::pads::Pad;
 use crate::{Axis, Button::*};
 use std::io;
@@ -20,7 +21,7 @@ enum Model {
 }
 
 impl Model {
-    fn of(info: &Info) -> Option<Model> {
+    fn of(info: &Listed) -> Option<Model> {
         Some(match info.id {
             (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH2_JOYCON_LEFT) => Model::JoyCon(Half::Left),
             (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH2_JOYCON_RIGHT) => Model::JoyCon(Half::Right),
@@ -111,23 +112,24 @@ fn made(controller: &mut Controller, model: Model) -> io::Result<Made> {
 }
 
 fn run(controller: &mut Controller) -> Result<(), Gone> {
-    let Some(model) = Model::of(&controller.info) else { return Ok(()) };
+    let Some(model) = Model::of(&controller.listed) else { return Ok(()) };
     let set_up = made(controller, model).and_then(|made| SET_UP.into_iter().try_for_each(|command| controller.command(command).map(drop)).map(|()| made));
     let made = match set_up {
         Ok(made) => made,
         Err(why) => {
-            log::warn!("gamepad: setting up {}: {why}", controller.info.name());
+            log::warn!("gamepad: setting up {}: {why}", controller.listed.name());
             return Ok(());
         }
     };
-    controller.found_half(None, if let Model::JoyCon(half) = model { Some(half) } else { None });
+    controller.found_half(controller.info(), if let Model::JoyCon(half) = model { Some(half) } else { None });
     controller.holds(Pad::default());
     loop {
-        if let Some(player) = controller.new_player() {
-            let _ = controller.command(&[0x09, 0x91, 0, 0x07, 0, 8, 0, 0, lights(player), 0, 0, 0, 0, 0, 0, 0]);
-        }
-        if let Some(pad) = controller.hear(LOOKS, |report| held(report, model, &made))? {
-            controller.holds(pad);
+        match controller.attend(EVER, |report| held(report, model, &made))? {
+            Heard::Said(pad) => controller.holds(pad),
+            Heard::Asked(_, Ask::Player(Some(player))) => {
+                let _ = controller.command(&[0x09, 0x91, 0, 0x07, 0, 8, 0, 0, lights(player), 0, 0, 0, 0, 0, 0, 0]);
+            }
+            Heard::Asked(..) | Heard::Nothing => {}
         }
     }
 }

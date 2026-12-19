@@ -10,9 +10,9 @@ mod mappings;
 mod xinput;
 
 use crate::devices::UsbId;
-use crate::drivers::hid::{Device, Info};
+use crate::drivers::hid::{Device, Listed};
 use crate::devices::ids::*;
-use crate::drivers::reader::Reader;
+use crate::drivers::reader::{Bell, Reader};
 use crate::Error;
 use crate::drivers::usb::{self, Commands};
 use std::collections::HashSet;
@@ -27,7 +27,7 @@ use windows::Win32::Devices::Properties::*;
 use windows::Win32::Foundation::{DEVPROPKEY, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile, WriteFile};
 use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject};
 use windows::core::{GUID, HRESULT, HSTRING, Owned, PCWSTR};
 
 pub use crate::drivers::Gamepads;
@@ -206,7 +206,7 @@ const NOT_ASKED: [UsbId; 8] = [
 ];
 
 /// What a device is, if it is something to play with.
-fn info(path: &HSTRING) -> Option<Info> {
+fn info(path: &HSTRING) -> Option<Listed> {
     let device = open_device(path, 0).ok()?;
     let mut about = HIDD_ATTRIBUTES { Size: size_of::<HIDD_ATTRIBUTES>() as u32, ..HIDD_ATTRIBUTES::default() };
     // SAFETY: a HID device, and a place for what it is.
@@ -219,7 +219,7 @@ fn info(path: &HSTRING) -> Option<Info> {
         return None;
     }
     let usages = Sizes::of(&device).map(|sizes| vec![sizes.usage]).unwrap_or_default();
-    let mut info = Info { id, version: about.VersionNumber, usages, ..Info::default() };
+    let mut info = Listed { id, version: about.VersionNumber, usages, ..Listed::default() };
     if !info.for_games() && !info.is_joystick() {
         return None;
     }
@@ -276,7 +276,7 @@ impl Place {
     }
 
     /// Add what the system knows of it, and what it doesn't say itself.
-    fn complete(&self, info: &mut Info) {
+    fn complete(&self, info: &mut Listed) {
         let Some(parent) = self.parent else { return };
         let fill = |text: &mut String, with: &dyn Fn() -> Option<String>| {
             if text.is_empty() {
@@ -400,6 +400,7 @@ struct Opened {
     device: Owned<HANDLE>,
     sizes: Sizes,
     reading: Job,
+    ringer: Arc<Ringer>,
     /// Whether the system still has the buffer, for the next report.
     is_reading: bool,
     buffer: Box<[u8]>,
@@ -423,9 +424,39 @@ impl Job {
 
     /// Whether it is done within so long.
     fn is_done(&self, wait: Duration) -> bool {
-        let wait = wait.as_micros().div_ceil(1000).try_into().unwrap_or(u32::MAX - 1);
         // SAFETY: an event that is kept.
-        unsafe { WaitForSingleObject(*self.done, wait) == WAIT_OBJECT_0 }
+        unsafe { WaitForSingleObject(*self.done, milliseconds(wait)) == WAIT_OBJECT_0 }
+    }
+}
+
+/// As long as this at least.
+fn milliseconds(wait: Duration) -> u32 {
+    wait.as_micros().div_ceil(1000).try_into().unwrap_or(u32::MAX - 1)
+}
+
+/// What ends a thread's wait for its device, from any other.
+struct Ringer(Owned<HANDLE>);
+
+// SAFETY: an event is any thread's.
+unsafe impl Send for Ringer {}
+unsafe impl Sync for Ringer {}
+
+impl Ringer {
+    fn new() -> windows::core::Result<Arc<Ringer>> {
+        // SAFETY: an event that is nobody else's.
+        unsafe { Ok(Arc::new(Ringer(Owned::new(CreateEventW(None, false, false, PCWSTR::null())?)))) }
+    }
+
+    /// Wait till something is so, or it rings, for so long at most. Whether it is.
+    fn wait(&self, event: HANDLE, wait: Duration) -> bool {
+        // SAFETY: two events that are kept.
+        unsafe { WaitForMultipleObjects(&[event, *self.0], false, milliseconds(wait)) == WAIT_OBJECT_0 }
+    }
+
+    fn bell(self: &Arc<Ringer>) -> Bell {
+        let ringer = self.clone();
+        // SAFETY: an event that is kept.
+        Arc::new(move || drop(unsafe { SetEvent(*ringer.0) }))
     }
 }
 
@@ -446,7 +477,7 @@ impl Opened {
         // SAFETY: a HID device.
         unsafe { HidD_SetNumInputBuffers(*device, 64) };
         let buffer = vec![0; sizes.input].into_boxed_slice();
-        Ok(Opened { device, sizes, reading: Job::new()?, is_reading: false, buffer, path: path.clone(), commands: None })
+        Ok(Opened { device, sizes, reading: Job::new()?, ringer: Ringer::new()?, is_reading: false, buffer, path: path.clone(), commands: None })
     }
 
     /// Have something done that takes a while, and wait for it. This is how many bytes it was.
@@ -493,7 +524,7 @@ impl Device for Opened {
             started(unsafe { ReadFile(*self.device, Some(&mut self.buffer), None, Some(&mut *self.reading.overlapped)) })?;
             self.is_reading = true;
         }
-        if !self.reading.is_done(wait) {
+        if !self.ringer.wait(*self.reading.done, wait) {
             return Ok(None);
         }
         self.is_reading = false;
@@ -504,6 +535,10 @@ impl Device for Opened {
         // (A 0 is there if the device doesn't number its reports.)
         let report = report.strip_prefix(&[0]).unwrap_or(report);
         Ok((!report.is_empty()).then(|| report.to_vec()))
+    }
+
+    fn bell(&self) -> Bell {
+        self.ringer.bell()
     }
 
     fn write(&mut self, report: &[u8]) -> io::Result<()> {

@@ -6,6 +6,7 @@ use super::controller::bench::{Bench, Script, hex};
 use super::gip::tests::{CAN_SAY_WHEN, CAN_SHARE, CLASS, hello, packet, says_it_is};
 use super::switch::tests::{answers, owners, pack};
 use super::*;
+use crate::gamepad::Ask;
 use crate::oracle::{Dice, Oracle, State, state};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +16,7 @@ type Report = fn(&mut Dice) -> Vec<u8>;
 /// A controller, and how it reports.
 struct Case {
     what: &'static str,
-    info: Info,
+    info: Listed,
     script: Script,
     /// Whether it is a Joy-Con held as one of a pair.
     upright: bool,
@@ -30,7 +31,7 @@ struct Case {
 
 impl Case {
     fn new(what: &'static str, id: UsbId, bluetooth: bool, report: Report) -> Case {
-        let info = Info { id, bluetooth, version: 0x100, usages: vec![(1, 5)], product: "Controller".into(), ..Info::default() };
+        let info = Listed { id, bluetooth, version: 0x100, usages: vec![(1, 5)], product: "Controller".into(), ..Listed::default() };
         Case { what, info, script: Script::default(), upright: false, triggers: 2, hello: None, talks: true, report }
     }
 
@@ -703,7 +704,7 @@ fn against_sdl() {
             };
             drop((oracle.sent(), std::mem::take(&mut bench.written)));
             let mut stays = oracle.ask(&format!("p{player}")).is_some();
-            bench.is_players(player);
+            bench.asks(Ask::Player(Some(player)));
             if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) {
                 // (It is asked twenty times for an answer, for which SDL has the clock wait.)
                 bench.wait(Duration::from_secs(3));

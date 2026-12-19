@@ -3,11 +3,11 @@
 //! `tools/against-sdl/android` in Android's place.)
 
 use super::mappings::{ANDROID, ANDROID_TO_28};
-use super::reading::{About, Device, KEYS, Range, Reading, number};
+use super::reading::{Device, KEYS, Range, Reading, number};
 use crate::devices::ids::*;
-use crate::devices::{self, lists};
+use crate::devices::lists;
 use crate::mapping::Mapping;
-use crate::oracle::{self, Dice, Differ, Oracle, needs, state, type_name};
+use crate::oracle::{self, Dice, Differ, Oracle, needs, state};
 
 const JOYSTICK: i32 = 0x0100_0010;
 
@@ -102,12 +102,9 @@ fn gamepads() {
             if !differ.same(|| format!("{device:?} on {version}"), there, ours) {
                 continue;
             }
-            let Some((mut reading, About { id, name, guid })) = reading else { continue };
+            let Some((mut reading, info)) = reading else { continue };
             differ.there += 1;
-            // (SDL has nothing to say of one without a product by its id.)
-            let id = if id.0 == 0 || id.1 == 0 { (guid.info().vendor, guid.info().product) } else { id };
-            let pad_type = type_name(devices::pad_type(id, Some(&name), true));
-            assert_eq!(oracle.about(), oracle::About { guid, id, pad_type, name }, "{device:?}");
+            assert_eq!(oracle.about(), oracle::About::of(&info), "{device:?}");
             for step in 0..30 {
                 let (what, sdl) = if dice.below(2) == 0 {
                     // (One of its keys, one of the left Joy-Con's d-pad, or one that is no gamepad's.)

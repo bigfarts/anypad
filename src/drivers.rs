@@ -15,7 +15,8 @@ pub mod steam;
 pub mod usb;
 
 use crate::platform::Backend;
-use crate::{Error, Event};
+use crate::gamepad::{Ask, Gamepad};
+use crate::{Error, Event, Id};
 use reader::{Reader, Told};
 use roster::Roster;
 use std::io;
@@ -41,22 +42,39 @@ impl Gamepads {
 
 impl Backend for Gamepads {
     fn poll(&mut self) -> Vec<Event> {
-        let told = self.told.take();
-        if !told.is_empty() {
-            told.into_iter().for_each(|sent| self.roster.take(sent));
-            self.told.set_players(self.roster.players());
+        self.told.take().into_iter().for_each(|sent| self.roster.take(sent));
+        self.show_players();
+        self.roster.pads.take()
+    }
+
+    fn gamepads(&self) -> impl Iterator<Item = &Gamepad> {
+        self.roster.pads.iter()
+    }
+
+    fn ask(&mut self, pad: Id, what: Ask) {
+        if let Ask::Player(player) = what {
+            self.roster.pads.set_player(pad, player);
+            self.show_players();
+        } else {
+            self.roster.asks(pad, what).into_iter().for_each(|(key, what)| self.told.ask(key, what));
         }
-        self.roster.events()
     }
 }
 
-/// How long the program may be kept for its controllers to be put back as they were. (One that is on says something
-/// every 15 ms at most, and its thread sees then that nobody wants it.)
+impl Gamepads {
+    /// Have the controllers with lights show whose they are.
+    fn show_players(&mut self) {
+        self.roster.new_players().into_iter().for_each(|(key, player)| self.told.ask(key, Ask::Player(player)));
+    }
+}
+
+/// How long the program may be kept for its controllers to be put back as they were.
 const PUTS_BACK: Duration = Duration::from_millis(100);
 
 impl Drop for Gamepads {
     fn drop(&mut self) {
         self.wanting = None;
+        self.told.ring();
         self.told.wait_till_put_back(PUTS_BACK);
     }
 }

@@ -2,8 +2,7 @@
 //! JavaScript and all, runs on macOS for this: `tools/against-sdl/browser.m`.)
 
 use super::reading::{About, Held, Os, Reading, Told};
-use crate::devices;
-use crate::oracle::{self, Dice, Differ, Oracle, state, type_name};
+use crate::oracle::{self, Dice, Differ, Oracle, state};
 
 const AGENTS: [&str; 7] = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
@@ -69,11 +68,9 @@ fn gamepads() {
         let there = oracle.ask(&format!("pad\t{agent}\t{}\t{mapping}\t{effects}\t{axes}\t{buttons}", told.id));
         assert!(there.is_some(), "every one is a gamepad");
         (differ.devices, differ.there) = (differ.devices + 1, differ.there + 1);
-        let About { id, name, guid } = About::of(&told, os);
-        let pad_type = type_name(devices::pad_type(id, Some(&name), true));
-        assert_eq!(oracle.about(), oracle::About { guid, id, pad_type, name }, "{told:?} in {agent}");
+        let (mut reading, info) = Reading::new(&told, os, &About::of(&told, os), &[], &held);
+        assert_eq!(oracle.about(), oracle::About::of(&info), "{told:?} in {agent}");
 
-        let mut reading = Reading::new(&told, os, guid, &[], &held);
         reading.read(&held);
         for step in 0..22 {
             for axis in 0..axes {

@@ -20,7 +20,7 @@ mod xbox_one;
 
 #[cfg(all(test, target_os = "linux"))]
 pub use controller::bench::answer;
-pub use controller::Device;
+pub use controller::{Device, LONGEST};
 #[cfg(not(target_os = "linux"))]
 pub use controller::Otherwise;
 #[cfg(target_os = "linux")]
@@ -29,7 +29,9 @@ pub use switch::Half;
 
 use crate::devices::{self, PadType, UsbId};
 use crate::devices::ids::*;
-use crate::pads::Pad;
+use crate::gamepad::{Connection, Info, Labels};
+use crate::mapping::guid::{Guid, bus};
+use crate::pads::{AXES, Pad};
 use crate::{Axis, Button};
 use controller::{Controller, Gone};
 use descriptor::Usage;
@@ -65,7 +67,7 @@ const DRIVERS: [&Kind; 23] = [
 /// A kind of controller.
 struct Kind {
     /// Whether a device may be one, before it is opened.
-    may_be: fn(&Info, PadType) -> bool,
+    may_be: fn(&Listed, PadType) -> bool,
     /// Its driver, which is through at once with a device that is none after all.
     run: fn(&mut Controller) -> Result<(), Gone>,
 }
@@ -78,7 +80,7 @@ const QUIET: Duration = Duration::from_millis(500);
 
 /// A HID device, as its system lists it.
 #[derive(Clone, Debug, Default)]
-pub struct Info {
+pub struct Listed {
     pub id: UsbId,
     pub version: u16,
     pub bluetooth: bool,
@@ -97,13 +99,31 @@ pub struct Info {
     pub serial: String,
 }
 
-impl Info {
+impl Listed {
     pub fn name(&self) -> String {
-        let (maker, product) = (self.maker.trim(), self.product.trim());
-        match devices::name(self.id) {
-            Some(name) => name.into(),
-            None if product.starts_with(maker) => product.into(),
-            None => format!("{maker} {product}").trim().into(),
+        devices::full_name(self.id, &self.maker, &self.product)
+    }
+
+    /// What a gamepad is that a driver here reads, as far as its system says. It has at least the usual buttons.
+    fn info(&self, pad_type: PadType) -> Info {
+        use Button::*;
+        let (name, (vendor, product)) = (self.name(), self.id);
+        let bus = if self.bluetooth { bus::BLUETOOTH } else { bus::USB };
+        Info {
+            pad_type,
+            vendor,
+            product,
+            version: self.version,
+            serial: (!self.serial.is_empty()).then(|| self.serial.clone()),
+            connection: if self.bluetooth { Connection::Wireless } else { Connection::Wired },
+            guid: Guid::new(bus, (vendor, product, self.version), Some(&self.maker), Some(&self.product), b'h', 0),
+            buttons: vec![
+                South, East, West, North, Back, Start, Guide, LeftStick, RightStick, LeftShoulder, RightShoulder, DPadUp, DPadDown, DPadLeft, DPadRight,
+            ],
+            axes: AXES.to_vec(),
+            labels: Labels::of(pad_type),
+            name,
+            ..Info::default()
         }
     }
 
@@ -262,8 +282,8 @@ mod tests {
 
     #[test]
     fn only_what_is_for_games_is_read() {
-        let usage = |id, usage| Info { id, usages: vec![usage], ..Info::default() }.for_games();
-        assert!(Info { id: (VENDOR_SONY, 1), usages: vec![(1, 6), (1, 5)], ..Info::default() }.for_games());
+        let usage = |id, usage| Listed { id, usages: vec![usage], ..Listed::default() }.for_games();
+        assert!(Listed { id: (VENDOR_SONY, 1), usages: vec![(1, 6), (1, 5)], ..Listed::default() }.for_games());
         assert!(usage((VENDOR_SONY, 1), (1, 5)) && usage((VENDOR_SONY, 1), (0, 0)));
         assert!(!usage((VENDOR_SONY, 1), (1, 6)) && !usage((VENDOR_SONY, 1), (0xff00, 5)));
         assert!(usage((VENDOR_VALVE, 1), (0xff00, 1)) && !usage((VENDOR_VALVE, 1), (1, 6)) && !usage((VENDOR_VALVE, 1), (1, 2)));

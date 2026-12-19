@@ -14,13 +14,15 @@ mod mappings;
 mod reading;
 
 use super::Backend;
-use crate::pads::Pads;
-use crate::{Error, Event};
+use crate::gamepad::{Ask, Gamepad, Info};
+use crate::pads::{Pad, Pads};
+use crate::{Error, Event, Id};
 use jni::objects::{JBooleanArray, JClass, JFloatArray, JIntArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jint};
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
 use reading::{Device, KEYS, Range, Reading};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -32,7 +34,14 @@ const LISTED_EVERY: Duration = Duration::from_secs(1);
 struct Attached {
     /// How each is read, or nothing if it is no gamepad.
     devices: HashMap<i32, Option<Reading>>,
-    pads: Pads<i32>,
+    /// What is to be told of them.
+    news: Vec<(i32, News)>,
+}
+
+enum News {
+    Came(Info),
+    Holds(Pad),
+    Went,
 }
 
 /// What is attached, while there is someone to read it. (Java's main thread has nothing of ours to keep it in.)
@@ -43,6 +52,7 @@ fn attached() -> MutexGuard<'static, Option<Attached>> {
 }
 
 pub struct Gamepads {
+    pads: Pads<i32>,
     /// When the device list was last looked at.
     listed: Option<Instant>,
 }
@@ -50,7 +60,7 @@ pub struct Gamepads {
 /// Start reading gamepads.
 pub fn open() -> Result<Gamepads, Error> {
     *attached() = Some(Attached::default());
-    Ok(Gamepads { listed: None })
+    Ok(Gamepads { pads: Pads::default(), listed: None })
 }
 
 impl Backend for Gamepads {
@@ -61,7 +71,25 @@ impl Backend for Gamepads {
                 log::warn!("gamepad: listing the input devices: {why}");
             }
         }
-        attached().as_mut().map(|attached| attached.pads.take()).unwrap_or_default()
+        let news = attached().as_mut().map(|attached| std::mem::take(&mut attached.news)).unwrap_or_default();
+        for (id, news) in news {
+            match news {
+                News::Came(info) => drop(self.pads.connect(&id, info)),
+                News::Holds(pad) => self.pads.update(&id, pad),
+                News::Went => self.pads.disconnect(&id),
+            }
+        }
+        self.pads.take()
+    }
+
+    fn gamepads(&self) -> impl Iterator<Item = &Gamepad> {
+        self.pads.iter()
+    }
+
+    fn ask(&mut self, pad: Id, what: Ask) {
+        if let Ask::Player(player) = what {
+            self.pads.set_player(pad, player);
+        }
     }
 }
 
@@ -73,18 +101,29 @@ impl Drop for Gamepads {
 
 impl Attached {
     /// A device that wasn't known before.
-    fn add(&mut self, id: i32, reading: Option<Reading>) {
-        if reading.is_some() {
-            self.pads.connect(&id);
+    fn add(&mut self, id: i32, found: Option<(Reading, Info)>) {
+        if let Entry::Vacant(place) = self.devices.entry(id) {
+            place.insert(found.map(|(reading, info)| {
+                self.news.push((id, News::Came(info)));
+                reading
+            }));
         }
-        self.devices.entry(id).or_insert(reading);
+    }
+
+    /// Only these are still there.
+    fn keep(&mut self, all: &[i32]) {
+        for (id, reading) in self.devices.extract_if(|id, _| !all.contains(id)) {
+            if reading.is_some() {
+                self.news.push((id, News::Went));
+            }
+        }
     }
 
     /// Have a gamepad do something, if the device is one.
     fn hear(&mut self, id: i32, what: impl FnOnce(&mut Reading)) -> bool {
         let Some(Some(reading)) = self.devices.get_mut(&id) else { return false };
         what(reading);
-        self.pads.update(&id, reading.pad());
+        self.news.push((id, News::Holds(reading.pad())));
         true
     }
 }
@@ -99,9 +138,8 @@ fn list() -> jni::errors::Result<()> {
         let ids = env.cast_local::<JIntArray>(ids)?;
         let mut all = vec![0; ids.len(env)?];
         ids.get_region(env, 0, &mut all)?;
-        if let Some(Attached { devices, pads }) = &mut *attached() {
-            devices.retain(|id, _| all.contains(id));
-            pads.retain(|id| all.contains(id));
+        if let Some(attached) = &mut *attached() {
+            attached.keep(&all);
         }
         all.into_iter().try_for_each(|id| meet(env, id))
     })
@@ -114,13 +152,12 @@ fn meet(env: &mut Env, id: i32) -> jni::errors::Result<()> {
         return Ok(());
     }
     // (Each leaves its objects behind, of which there is only so much room.)
-    let reading = env.with_local_frame(64, |env| -> jni::errors::Result<_> {
+    let found = env.with_local_frame(64, |env| -> jni::errors::Result<_> {
         let version = env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()?;
-        let reading = device(env, id)?.and_then(|device| Reading::of(&device, version, &[]));
-        Ok(reading.map(|(reading, _)| reading))
+        Ok(device(env, id)?.and_then(|device| Reading::of(&device, version, &[])))
     })?;
     if let Some(attached) = &mut *attached() {
-        attached.add(id, reading);
+        attached.add(id, found);
     }
     Ok(())
 }

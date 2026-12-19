@@ -8,7 +8,7 @@ use super::iokit::{Element, Elements, NACON_UNLIMITED, mapping};
 use super::mappings::IOKIT;
 use crate::platform::apple::mappings::GAME_CONTROLLER;
 use crate::devices::{Kind, kind};
-use crate::drivers::hid::Info;
+use crate::drivers::hid::Listed;
 use crate::devices::ids::*;
 use crate::mapping::numbered::Numbered;
 use crate::oracle::{Dice, Differ, Oracle, named, needs, state};
@@ -19,7 +19,7 @@ use std::collections::HashSet;
 /// A HID device: what it is, and each element's type, ends and value, and which it is a child of.
 #[derive(Clone, Debug, Default)]
 struct Hid {
-    info: Info,
+    info: Listed,
     first: u16,
     elements: Vec<Made>,
 }
@@ -114,7 +114,7 @@ fn of_mapping(mapping: &crate::mapping::Mapping, dice: &mut Dice) -> Hid {
     elements.extend((0..axes.max(2) as u32).map(|axis| if axis < 9 { Made::axis(1, 0x30 + axis, dice) } else { Made::axis(2, [0xba, 0xbb, 0xc4, 0xc5][axis as usize - 9], dice) }));
     elements.extend((0..hats).map(|_| Made::hat(dice)));
     let product = mapping.crc.map_or("A Pad".into(), named);
-    Hid { info: Info { id: (info.vendor, info.product), version: info.version, product, ..Info::default() }, first: 5, elements }
+    Hid { info: Listed { id: (info.vendor, info.product), version: info.version, product, ..Listed::default() }, first: 5, elements }
 }
 
 /// One whose elements are in any order, and below one another. (Only one with a mapping is a gamepad.)
@@ -164,7 +164,7 @@ fn joysticks() {
             if !rests.is_empty() {
                 hid.elements.iter_mut().filter(|made| made.is_axis()).for_each(|made| made.at = (made.low + made.high) / 2);
             }
-            let mut ours = ours.map(|(mapping, _)| Numbered::new(&mapping, elements.counts(), &rests));
+            let mut ours = ours.map(|(_, mapping, _)| Numbered::new(&mapping, elements.counts(), &rests));
             let is_unlimited = hid.info.id == NACON_UNLIMITED;
             let mut read = |hid: &Hid| {
                 let numbered = ours.as_mut()?;

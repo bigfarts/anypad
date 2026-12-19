@@ -2,18 +2,22 @@
 //! set it up, and read its reports till it is gone. Every controller has a thread for that ([`Reader`]), so a driver
 //! waits for its controller, and neither the game nor another controller does.
 
-use super::{DRIVERS, Half, Info, SETTLES};
+use super::{DRIVERS, Half, Listed, SETTLES};
 use crate::devices::PadType;
-use crate::drivers::reader::{Changed, Line, News, Reader};
+use crate::drivers::reader::{Asked, Bell, Changed, Line, News, Reader};
+use crate::gamepad::{Ask, Info, Sensed};
 use crate::pads::Pad;
 use std::io;
 use std::time::{Duration, Instant};
 
 /// A HID device opened, on the thread that reads it.
 pub trait Device {
-    /// Wait for an input report, for so long at most. It starts with its number only if the device numbers them. An
-    /// error is for good: the device is gone.
+    /// Wait for an input report, for so long at most, or till the [`Self::bell`] rings. It starts with its number only if
+    /// the device numbers them. An error is for good: the device is gone.
     fn read(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>>;
+
+    /// What ends a wait for a report, the next one if there is none now.
+    fn bell(&self) -> Bell;
 
     /// Send an output report, whose first byte is its number, or 0 if the device doesn't number them.
     fn write(&mut self, report: &[u8]) -> io::Result<()>;
@@ -40,34 +44,46 @@ pub(super) struct Gone;
 
 /// A controller, as its driver has it.
 pub(super) struct Controller<'a> {
-    pub info: Info,
+    pub listed: Listed,
     pub pad_type: PadType,
     device: &'a mut dyn Device,
     line: &'a Line,
     found: bool,
-    /// Whether it is there, and the player it was last said to be, of the first if it has several.
-    here: bool,
-    player: Option<u8>,
+    asked: Asked,
+    /// Till when it may say nothing, while [`Self::attend`] waits for it.
+    until: Option<Instant>,
+}
+
+/// What a driver has to do next.
+pub(super) enum Heard<T> {
+    /// The controller said something.
+    Said(T),
+    /// Have one of its controllers do something.
+    Asked(u8, Ask),
+    /// It said nothing for as long as it may.
+    Nothing,
 }
 
 /// The system's own way to read a device that is none of the drivers' here, if it has one.
 pub type Otherwise<D> = Box<dyn FnOnce(D, &Line) + Send>;
 
-/// How often a thread that waits looks whether it is still wanted. One whose controller says only what is new waits no
-/// longer either, to see whose it is now.
-pub(super) const LOOKS: Duration = Duration::from_millis(500);
+/// As long as any system's wait can be. (A thread that has nothing to do doesn't wake up for that.)
+pub const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How long one may say nothing that says only what is new.
+pub(super) const EVER: Duration = Duration::MAX;
 
 impl<'a> Controller<'a> {
-    fn new(info: Info, pad_type: PadType, device: &'a mut dyn Device, line: &'a Line) -> Controller<'a> {
-        Controller { info, pad_type, device, line, found: false, here: false, player: None }
+    fn new(listed: Listed, pad_type: PadType, device: &'a mut dyn Device, line: &'a Line) -> Controller<'a> {
+        Controller { listed, pad_type, device, line, found: false, asked: Asked::default(), until: None }
     }
 
     /// Wait for a report that says something wanted, for so long at most. The others are left.
     pub fn hear<T>(&mut self, wait: Duration, mut said: impl FnMut(&[u8]) -> Option<T>) -> Result<Option<T>, Gone> {
         let until = self.device.now().checked_add(wait);
         while self.line.wanted() {
-            let left = until.map_or(LOOKS, |until| until.saturating_duration_since(self.device.now()));
-            match self.device.read(left.min(LOOKS)).map_err(|_| Gone)? {
+            let left = until.map_or(LONGEST, |until| until.saturating_duration_since(self.device.now()));
+            match self.device.read(left.min(LONGEST)).map_err(|_| Gone)? {
                 Some(report) => {
                     if let Some(said) = said(&report) {
                         return Ok(Some(said));
@@ -78,6 +94,31 @@ impl<'a> Controller<'a> {
             }
         }
         Err(Gone)
+    }
+
+    /// Wait for what there is to do next. The controller may say nothing for `quiet`, whatever is asked of it meanwhile.
+    pub fn attend<T>(&mut self, quiet: Duration, mut said: impl FnMut(&[u8]) -> Option<T>) -> Result<Heard<T>, Gone> {
+        loop {
+            let (now, wanted) = (self.device.now(), self.line.wanted());
+            if let Some((which, ask)) = self.asked.next(self.line, now) {
+                return Ok(Heard::Asked(which, ask));
+            }
+            if !wanted {
+                return Err(Gone);
+            }
+            let until = *self.until.get_or_insert_with(|| now.checked_add(quiet).unwrap_or(now + LONGEST));
+            if now >= until {
+                self.until = None;
+                return Ok(Heard::Nothing);
+            }
+            let next = self.asked.due().map_or(until, |due| due.min(until));
+            if let Some(report) = self.device.read(next.saturating_duration_since(now)).map_err(|_| Gone)?
+                && let Some(said) = said(&report)
+            {
+                self.until = None;
+                return Ok(Heard::Said(said));
+            }
+        }
     }
 
     /// Wait for a report, for so long at most.
@@ -115,21 +156,31 @@ impl<'a> Controller<'a> {
         self.device.command(command)
     }
 
-    /// This driver is the one for the controller. `serial` is the number it says is its own however it is attached, if
-    /// it was asked. A driver that returns without this leaves the controller to the next.
-    pub fn found(&mut self, serial: Option<String>) {
-        self.found_half(serial, None);
+    /// What is known of it before it is asked anything: as a driver's, it has at least the usual buttons and axes.
+    pub fn info(&self) -> Info {
+        self.listed.info(self.pad_type)
     }
 
-    pub fn found_half(&mut self, serial: Option<String>, half: Option<Half>) {
-        self.found = true;
-        self.line.tell(0, News::Found { bluetooth: self.info.bluetooth, serial: plain(serial.as_ref().unwrap_or(&self.info.serial)), half });
+    /// This driver is the one for the controller. A driver that returns without this leaves the controller to the next.
+    /// The serial number is the same however it is attached.
+    pub fn found(&mut self, info: Info) {
+        self.found_half(info, None);
     }
 
-    /// The same for a device that has so many controllers.
-    pub fn found_several(&mut self, controllers: u8) {
+    pub fn found_half(&mut self, info: Info, half: Option<Half>) {
+        self.found_in(0, info, half);
+    }
+
+    /// One of several on the same device.
+    pub fn found_in(&mut self, which: u8, info: Info, half: Option<Half>) {
         self.found = true;
-        (0..controllers).for_each(|which| self.line.tell(which, News::Found { bluetooth: self.info.bluetooth, serial: String::new(), half: None }));
+        let serial = plain(info.serial.as_deref().unwrap_or_default());
+        self.line.tell(which, News::Found { info: info.into(), bluetooth: self.listed.bluetooth, serial, half });
+    }
+
+    /// More is known of what it is now.
+    pub fn is(&mut self, info: Info) {
+        self.line.tell(0, News::Is(info.into()));
     }
 
     pub fn holds(&mut self, pad: Pad) {
@@ -138,8 +189,12 @@ impl<'a> Controller<'a> {
 
     /// What one of several holds.
     pub fn holds_in(&mut self, which: u8, pad: Pad) {
-        self.here |= which == 0;
         self.line.tell(which, News::Holds(pad));
+    }
+
+    /// What its sensors felt.
+    pub fn sensed(&mut self, sensed: Sensed) {
+        self.line.tell(0, News::Sensed(sensed));
     }
 
     pub fn away(&mut self) {
@@ -148,17 +203,8 @@ impl<'a> Controller<'a> {
 
     /// One of several is away.
     pub fn away_in(&mut self, which: u8) {
-        if which == 0 {
-            (self.here, self.player) = (false, None);
-        }
+        self.asked.forget(self.line, which);
         self.line.tell(which, News::Away);
-    }
-
-    /// Which player's it is now, from 0, if this hasn't said so yet. One with lights shows it.
-    pub fn new_player(&mut self) -> Option<u8> {
-        let player = self.line.player(0).filter(|player| self.here && self.player != Some(*player))?;
-        self.player = Some(player);
-        Some(player)
     }
 
     /// Whether anybody still wants to hear of it. If not, and it isn't gone, it can be put back as it was.
@@ -173,7 +219,7 @@ impl<'a> Controller<'a> {
 
     /// Have the first driver that is the one for it read it, till it is gone. It is none's if this says no.
     fn run(mut self) -> bool {
-        self.info.for_games() && DRIVERS.iter().any(|kind| (kind.may_be)(&self.info, self.pad_type) && ((kind.run)(&mut self).is_err() || self.found))
+        self.listed.for_games() && DRIVERS.iter().any(|kind| (kind.may_be)(&self.listed, self.pad_type) && ((kind.run)(&mut self).is_err() || self.found))
     }
 }
 
@@ -185,7 +231,7 @@ fn plain(serial: &str) -> String {
 impl Reader {
     /// Read a HID device just found, if it may be a controller. `open` runs on the thread that reads it, and so does
     /// `otherwise` if no driver is the one for it.
-    pub fn attach<D: Device + 'static>(&self, info: Info, open: impl FnOnce() -> io::Result<D> + Send + 'static, otherwise: Option<Otherwise<D>>) {
+    pub fn attach<D: Device + 'static>(&self, info: Listed, open: impl FnOnce() -> io::Result<D> + Send + 'static, otherwise: Option<Otherwise<D>>) {
         let name = info.name();
         log::debug!("gamepad: a device: {name}, {:04x}:{:04x}, usages {:02x?}", info.id.0, info.id.1, info.usages);
         if self.leaves(info.id, info.version, &name) {
@@ -208,6 +254,7 @@ impl Reader {
             }
             match open() {
                 Ok(mut device) => {
+                    line.ring_with(device.bell());
                     if !Controller::new(info, pad_type, &mut device, &line).run()
                         && let Some(otherwise) = otherwise
                     {
@@ -255,6 +302,7 @@ pub(super) mod bench {
     enum Step {
         Says(Vec<u8>),
         Waits(Duration),
+        Rings,
         Goes,
     }
 
@@ -266,6 +314,7 @@ pub(super) mod bench {
         /// Till when the test has let time pass.
         till: Instant,
         steps: Receiver<Step>,
+        bell: Bell,
         /// Told when there is nothing more to do till then.
         done: Sender<()>,
     }
@@ -286,9 +335,14 @@ pub(super) mod bench {
                 match self.steps.recv() {
                     Ok(Step::Says(report)) => self.reports.push_back(report),
                     Ok(Step::Waits(time)) => self.till += time,
+                    Ok(Step::Rings) => return Ok(None),
                     Ok(Step::Goes) | Err(_) => return Err(io::ErrorKind::NotConnected.into()),
                 }
             }
+        }
+
+        fn bell(&self) -> Bell {
+            self.bell.clone()
         }
 
         fn write(&mut self, report: &[u8]) -> io::Result<()> {
@@ -330,6 +384,9 @@ pub(super) mod bench {
         /// What has been written to it and not answered.
         pub written: Vec<Vec<u8>>,
         pub found: Option<(String, Option<Half>)>,
+        pub info: Info,
+        /// What its sensors have felt.
+        pub sensed: Vec<Sensed>,
         pub pad: Option<Pad>,
         /// What each of several holds, the first of which is [`Self::pad`].
         pub pads: [Option<Pad>; 4],
@@ -338,18 +395,20 @@ pub(super) mod bench {
     impl Bench {
         /// Attach a controller that has sent these reports by the time it is opened, and wait till it is found, or
         /// till it is left.
-        pub fn new(info: Info, script: Script, first: &[Vec<u8>]) -> Bench {
+        pub fn new(info: Listed, script: Script, first: &[Vec<u8>]) -> Bench {
             let ((steps, to_do), (doing, done), (written, writes)) = (channel(), channel(), channel());
             let (reader, told, wanting) = Reader::new(Steam::default());
             let (now, reports, line) = (Instant::now(), first.to_vec().into(), reader.line());
-            let pad_type = info.pad_type();
+            let (pad_type, ring) = (info.pad_type(), steps.clone());
+            let bell: Bell = Arc::new(move || drop(ring.send(Step::Rings)));
             std::thread::spawn(move || {
-                let mut device = Scripted { script, reports, written, now, till: now, steps: to_do, done: doing };
+                let mut device = Scripted { script, reports, written, now, till: now, steps: to_do, bell, done: doing };
+                line.ring_with(device.bell());
                 Controller::new(info, pad_type, &mut device, &line).run();
                 // (Whoever waits for it is told that it is gone first.)
                 drop(line);
             });
-            let mut bench = Bench { steps, done, told, writes, wanting: Some(wanting), runs: true, written: Vec::new(), found: None, pad: None, pads: [None; 4] };
+            let mut bench = Bench { steps, done, told, writes, wanting: Some(wanting), runs: true, written: Vec::new(), found: None, info: Info::default(), sensed: Vec::new(), pad: None, pads: [None; 4] };
             bench.catch_up();
             while bench.runs && bench.found.is_none() {
                 bench.wait(Duration::from_millis(1));
@@ -369,10 +428,12 @@ pub(super) mod bench {
             for sent in self.told.take() {
                 let pad = &mut self.pads[usize::from(sent.key.1)];
                 match sent.news {
-                    News::Found { serial, half, .. } => self.found = Some((serial, half)),
+                    News::Found { info, serial, half, .. } => (self.info, self.found) = (*info, Some((serial, half))),
                     News::Holds(held) => *pad = Some(held),
                     News::Away => *pad = None,
                     News::Gone => self.pads = [None; 4],
+                    News::Is(info) => self.info = *info,
+                    News::Sensed(sensed) => self.sensed.push(sensed),
                     News::Tried { .. } | News::BySystem { .. } => {}
                 }
             }
@@ -389,15 +450,17 @@ pub(super) mod bench {
             self.pad
         }
 
-        /// It is this player's from now on.
-        pub fn is_players(&mut self, player: u8) {
-            self.told.set_players(vec![((0, 0), player)]);
+        /// Ask something of it.
+        pub fn asks(&mut self, what: Ask) {
+            self.told.ask((0, 0), what);
+            self.catch_up();
         }
 
         /// Nobody wants it any more.
         pub fn is_left(&mut self) {
             self.wanting = None;
-            self.wait(LOOKS);
+            self.told.ring();
+            self.catch_up();
         }
 
         pub fn goes(&mut self) {
@@ -419,11 +482,12 @@ mod tests {
 use crate::drivers::roster::Twins;
     use crate::devices::ids::*;
     use crate::drivers::steam::Steam;
+    use std::sync::Arc;
     use std::sync::mpsc::channel;
 
     #[test]
     fn a_controller_is_read_till_it_is_gone() {
-        let info = Info { id: (VENDOR_SONY, 0x09cc), serial: "AA-bb:01".into(), ..Info::default() };
+        let info = Listed { id: (VENDOR_SONY, 0x09cc), serial: "AA-bb:01".into(), ..Listed::default() };
         let mut bench = Bench::new(info, Script::default(), &[]);
         assert_eq!(bench.found, Some(("aabb01".into(), None)));
         let mut report = vec![0; 64];
@@ -437,8 +501,12 @@ use crate::drivers::roster::Twins;
     struct Silent;
     impl Device for Silent {
         fn read(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
-            std::thread::sleep(wait);
+            std::thread::park_timeout(wait);
             Ok(None)
+        }
+        fn bell(&self) -> Bell {
+            let thread = std::thread::current();
+            Arc::new(move || thread.unpark())
         }
         fn write(&mut self, _: &[u8]) -> io::Result<()> {
             Ok(())
@@ -462,7 +530,7 @@ use crate::drivers::roster::Twins;
         let (reader, _, wanting) = Reader::new(Steam::default());
         let (opens, opened) = channel();
         drop(wanting);
-        reader.attach(Info { id: STADIA, ..Info::default() }, move || {
+        reader.attach(Listed { id: STADIA, ..Listed::default() }, move || {
             let _ = opens.send(());
             Ok(Silent)
         }, None);
@@ -477,13 +545,13 @@ use crate::drivers::roster::Twins;
         for id in [(0x1234, 0x5678), (VENDOR_SONY, 0x7fff)] {
             let reads = reads.clone();
             let otherwise = move |_, line: &Line| {
-                line.tell(0, News::BySystem { twins: Twins::None });
+                line.tell(0, News::BySystem { info: Box::default(), twins: Twins::None });
                 let _ = reads.send(());
             };
-            reader.attach(Info { id, ..Info::default() }, || Ok(Silent), Some(Box::new(otherwise)));
+            reader.attach(Listed { id, ..Listed::default() }, || Ok(Silent), Some(Box::new(otherwise)));
             read.recv().unwrap();
         }
-        let joysticks = told.take().iter().filter(|sent| sent.news == News::BySystem { twins: Twins::None }).count();
+        let joysticks = told.take().iter().filter(|sent| matches!(sent.news, News::BySystem { .. })).count();
         assert_eq!(joysticks, 2);
     }
 
@@ -494,9 +562,10 @@ use crate::drivers::roster::Twins;
         let wait = |wanted: fn(&News) -> bool| while !told.take().iter().any(|sent| wanted(&sent.news)) {
             std::thread::sleep(Duration::from_millis(1));
         };
-        reader.attach(Info { id: STADIA, ..Info::default() }, || Ok(Silent), None);
+        reader.attach(Listed { id: STADIA, ..Listed::default() }, || Ok(Silent), None);
         wait(|news| matches!(news, News::Found { .. }));
         drop((reader, wanting));
+        told.ring();
         wait(|news| *news == News::Gone);
     }
 }

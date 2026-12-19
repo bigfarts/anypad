@@ -20,10 +20,10 @@ pub(super) const OTHERS: Kind = Kind {
         info.id == CHILLSTREAM || (pad_type == PadType::Ps3 && info.id.0 != VENDOR_SONY) || may_say_so(info.id, pad_type)
     },
     run: |controller| {
-        if controller.info.id != CHILLSTREAM && !says_so(controller) {
+        if controller.listed.id != CHILLSTREAM && !says_so(controller) {
             return Ok(());
         }
-        let cyborg = controller.info.id == (VENDOR_SAITEK, PRODUCT_SAITEK_CYBORG_V3);
+        let cyborg = controller.listed.id == (VENDOR_SAITEK, PRODUCT_SAITEK_CYBORG_V3);
         run(controller, None, None, |pad, report| others(pad, report, cyborg))
     },
 };
@@ -40,12 +40,12 @@ fn says_so(controller: &mut Controller) -> bool {
 
 fn dualshock_3(controller: &mut Controller) -> Result<(), Gone> {
     // It says nothing till it is told to: over Bluetooth by this, and over USB by being asked for two reports.
-    if controller.info.bluetooth {
+    if controller.listed.bluetooth {
         let _ = controller.set_feature(&[0xf4, 0x42, 0x03, 0x00, 0x00]);
     } else {
         let (Ok(_), Ok(answer)) = (controller.feature(0xf2, 17), controller.feature(0xf5, 8)) else { return Ok(()) };
-        let shanwans = matches!(controller.info.id.0, VENDOR_SHANWAN | VENDOR_SHANWAN_ALT)
-            || controller.info.name().to_ascii_lowercase().starts_with("shanwan");
+        let shanwans = matches!(controller.listed.id.0, VENDOR_SHANWAN | VENDOR_SHANWAN_ALT)
+            || controller.listed.name().to_ascii_lowercase().starts_with("shanwan");
         // (ShanWan's may rumble without end if they are sent anything.)
         if !shanwans {
             let _ = controller.write(&answer[..1]);
@@ -115,7 +115,7 @@ fn others(pad: &mut Pad, report: &[u8], cyborg: bool) -> Option<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Info;
+    use super::super::Listed;
     use super::super::controller::bench::{Bench, Script};
     use super::super::tests::buttons;
     use super::*;
@@ -127,7 +127,7 @@ mod tests {
     fn a_dualshock_3_is_set_going() {
         let script = || Script { features: [(0xf2, vec![0xf2; 17]), (0xf5, vec![0xf5; 8])].into(), ..Script::default() };
         let attach = |product: &str| {
-            let info = Info { id: (VENDOR_SONY, PRODUCT_SONY_DS3), product: product.into(), ..Info::default() };
+            let info = Listed { id: (VENDOR_SONY, PRODUCT_SONY_DS3), product: product.into(), ..Listed::default() };
             Bench::new(info, script(), &[])
         };
         let mut bench = attach("PLAYSTATION(R)3 Controller");
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn another_makers_is_asked() {
         let attach = |features: &[(u8, Vec<u8>)]| {
-            let info = Info { id: (VENDOR_HORI, 0xffff), ..Info::default() };
+            let info = Listed { id: (VENDOR_HORI, 0xffff), ..Listed::default() };
             Bench::new(info, Script { features: features.iter().cloned().collect(), ..Script::default() }, &[])
         };
         let answer = |number, length| {

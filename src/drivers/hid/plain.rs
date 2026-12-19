@@ -1,9 +1,10 @@
 //! The controllers that say what they hold from the start, with nothing to set up: Google's Stadia, Amazon's Luna,
 //! NVIDIA's SHIELD, HORI's for Steam, ZUIKI's and 8BitDo's.
 
-use super::controller::LOOKS;
+use super::controller::{EVER, Heard};
 use super::{Controller, Gone, Kind, address, bytes, dpad, place, press, stick, sticks, trigger_buttons, triggers};
 use crate::devices::ids::*;
+use crate::gamepad::{Ask, Info};
 use crate::pads::Pad;
 use crate::{Axis, Button, Button::*};
 use std::time::Duration;
@@ -31,7 +32,7 @@ pub(super) const HORI: Kind = Kind {
     may_be: |info, _| matches!(info.id, (VENDOR_HORI, PRODUCT_HORI_STEAM_CONTROLLER | PRODUCT_HORI_STEAM_CONTROLLER_BT)),
     run: |controller| {
         // (Over USB its address is in its reports.)
-        let usb = controller.info.id.1 == PRODUCT_HORI_STEAM_CONTROLLER;
+        let usb = controller.listed.id.1 == PRODUCT_HORI_STEAM_CONTROLLER;
         let first = if usb { controller.read(FIRST)? } else { None };
         let serial = first.as_deref().and_then(|report| bytes::<6>(report, 38)).map(address);
         run(controller, serial, first, hori)
@@ -46,7 +47,7 @@ pub(super) const ZUIKI: Kind = Kind {
         )
     },
     run: |controller| {
-        let read = if controller.info.id.1 == PRODUCT_ZUIKI_EVOTOP_PC_BT { evotop } else { zuiki };
+        let read = if controller.listed.id.1 == PRODUCT_ZUIKI_EVOTOP_PC_BT { evotop } else { zuiki };
         match controller.read(FIRST)? {
             Some(first) => run(controller, None, Some(first), read),
             // (One that says nothing is not to be read this way.)
@@ -58,7 +59,7 @@ pub(super) const ZUIKI: Kind = Kind {
 pub(super) const EIGHT_BIT_DO: Kind = Kind {
     may_be: |info, _| info.id.0 == VENDOR_8BITDO && eight_bit_do(info.id.1).is_some(),
     run: |controller| {
-        let product = controller.info.id.1;
+        let product = controller.listed.id.1;
         let Some(read) = eight_bit_do(product) else { return Ok(()) };
         // Asking for this switches it to its whole reports. (One has them anyhow.)
         let serial = match product {
@@ -110,15 +111,17 @@ pub(super) fn run_lit(
     if let Some(first) = first {
         read(&mut pad, &first);
     }
-    controller.found(serial);
+    let info = controller.info();
+    controller.found(Info { serial: serial.or(info.serial.clone()), ..info });
     controller.holds(pad);
     loop {
-        if let Some(lights) = controller.new_player().and_then(&lights) {
-            // (If it has gone, the next read says so.)
-            let _ = controller.write(&lights);
-        }
-        if controller.hear(LOOKS, |report| read(&mut pad, report))?.is_some() {
-            controller.holds(pad);
+        match controller.attend(EVER, |report| read(&mut pad, report))? {
+            Heard::Said(()) => controller.holds(pad),
+            Heard::Asked(_, Ask::Player(Some(player))) => {
+                // (If it has gone, the next read says so.)
+                let _ = lights(player).map(|lights| controller.write(&lights));
+            }
+            Heard::Asked(..) | Heard::Nothing => {}
         }
     }
 }

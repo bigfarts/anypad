@@ -8,12 +8,12 @@ mod evdev;
 #[rustfmt::skip]
 mod mappings;
 
-use crate::drivers::hid::{Device, Info, usages};
+use crate::drivers::hid::{Device, Listed, usages};
 use crate::devices::ids::*;
-use crate::drivers::reader::Reader;
+use crate::drivers::reader::{Bell, Reader};
 use crate::Error;
 use crate::drivers::usb::{self, Commands};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::fs::{Access, access, inotify};
 use rustix::io::Errno;
 use rustix::ioctl::{Direction, Ioctl, IoctlOutput, Opcode, ioctl, opcode};
@@ -21,7 +21,7 @@ use std::collections::HashSet;
 use std::ffi::{OsString, c_void};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirEntryExt;
 use std::path::{Path, PathBuf};
@@ -57,7 +57,7 @@ fn watch(reader: Arc<Reader>) -> io::Result<()> {
             let _ = inotify::add_watch(&changes, "/dev/input", what);
             look(&reader, &mut here);
             loop {
-                match ready(&changes, LOOKS) {
+                match ready([PollFd::new(&changes, PollFlags::IN)], LOOKS).map(|[ready]| ready) {
                     Ok(true) => break,
                     Ok(false) if reader.wanted() => {}
                     Ok(false) => return,
@@ -114,7 +114,7 @@ const I2C: u32 = 0x18;
 const SPI: u32 = 0x1c;
 
 /// What there is to know of a device, and its USB device if it has one.
-fn info(name: &OsString) -> Option<(Info, Option<PathBuf>)> {
+fn info(name: &OsString) -> Option<(Listed, Option<PathBuf>)> {
     let device = fs::canonicalize(Path::new("/sys/class/hidraw").join(name).join("device")).ok()?;
     let about = fs::read_to_string(device.join("uevent")).ok()?;
     let says = |key: &str| about.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('=')).unwrap_or_default();
@@ -130,7 +130,7 @@ fn info(name: &OsString) -> Option<(Info, Option<PathBuf>)> {
     let hex = |said: Option<String>| said.and_then(|said| u16::from_str_radix(&said, 16).ok());
     let usb = over("idVendor");
     let descriptor = fs::read(device.join("report_descriptor")).unwrap_or_default();
-    let info = Info {
+    let info = Listed {
         id: (vendor, product),
         version: hex(read(usb, "bcdDevice")).unwrap_or(0),
         bluetooth: bus == BLUETOOTH,
@@ -140,26 +140,52 @@ fn info(name: &OsString) -> Option<(Info, Option<PathBuf>)> {
         maker: read(usb, "manufacturer").unwrap_or_default(),
         product: if usb.is_some() { read(usb, "product").unwrap_or_default() } else { says("HID_NAME").into() },
         serial: says("HID_UNIQ").into(),
-        ..Info::default()
+        ..Listed::default()
     };
     Some((info, usb.map(Path::to_path_buf)))
 }
 
-/// Wait till there is something to read, for so long at most. An error is for good: what it is of is gone.
-fn ready(of: &impl AsFd, wait: Duration) -> io::Result<bool> {
-    let mut of = [PollFd::new(of, PollFlags::IN)];
+/// Wait till one of these has something to read, for so long at most, and say which have. An error is for good: what it is
+/// of is gone.
+fn ready<const N: usize>(mut of: [PollFd<'_>; N], wait: Duration) -> io::Result<[bool; N]> {
     let wait = Timespec { tv_sec: wait.as_secs().try_into().unwrap_or(i64::MAX), tv_nsec: wait.subsec_nanos().into() };
     match poll(&mut of, Some(&wait)) {
-        Ok(0) | Err(Errno::INTR) => Ok(false),
-        Ok(_) if of[0].revents().intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) => Err(io::ErrorKind::NotConnected.into()),
-        Ok(_) => Ok(true),
+        Ok(0) | Err(Errno::INTR) => Ok([false; N]),
+        Ok(_) if of.iter().any(|of| of.revents().intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)) => Err(io::ErrorKind::NotConnected.into()),
+        Ok(_) => Ok(of.map(|of| of.revents().contains(PollFlags::IN))),
         Err(why) => Err(why.into()),
+    }
+}
+
+/// What ends a thread's wait for its device, from any other.
+struct Ringer(Arc<OwnedFd>);
+
+impl Ringer {
+    fn new() -> io::Result<Ringer> {
+        Ok(Ringer(Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?)))
+    }
+
+    /// Wait till there is something to read, or it rings, for so long at most. Whether there is.
+    fn wait(&self, of: &impl AsFd, wait: Duration) -> io::Result<bool> {
+        let [is_ready, rings] = ready([PollFd::new(of, PollFlags::IN), PollFd::new(&self.0, PollFlags::IN)], wait)?;
+        if rings {
+            rustix::io::read(&self.0, &mut [0; 8])?;
+        }
+        Ok(is_ready)
+    }
+
+    fn bell(&self) -> Bell {
+        let event = self.0.clone();
+        Arc::new(move || {
+            let _ = rustix::io::write(&event, &1u64.to_ne_bytes());
+        })
     }
 }
 
 /// A device opened, on the thread that reads it.
 struct Opened {
     device: File,
+    ringer: Ringer,
     usb: Option<PathBuf>,
     /// Its interface for commands, once it has been sent one.
     commands: Option<Commands>,
@@ -169,7 +195,7 @@ struct Opened {
 
 impl Opened {
     fn new(path: &Path, usb: Option<PathBuf>, doubles: bool) -> io::Result<Opened> {
-        Ok(Opened { device: File::options().read(true).write(true).open(path)?, usb, commands: None, doubles })
+        Ok(Opened { device: File::options().read(true).write(true).open(path)?, ringer: Ringer::new()?, usb, commands: None, doubles })
     }
 }
 
@@ -212,13 +238,17 @@ const ASK: u8 = 7;
 
 impl Device for Opened {
     fn read(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
-        if !ready(&self.device, wait)? {
+        if !self.ringer.wait(&self.device, wait)? {
             return Ok(None);
         }
         // (One at a time. The longest there are have 547 bytes.)
         let mut report = [0; 1024];
         let length = self.device.read(&mut report)?;
         Ok(Some(report[..length].to_vec()))
+    }
+
+    fn bell(&self) -> Bell {
+        self.ringer.bell()
     }
 
     fn write(&mut self, report: &[u8]) -> io::Result<()> {

@@ -36,6 +36,7 @@ mod drivers;
 // (A browser and a phone use less of these.)
 #[cfg_attr(not(desktop), allow(dead_code))]
 mod devices;
+mod gamepad;
 #[cfg_attr(not(desktop), allow(dead_code))]
 mod mapping;
 #[cfg(test)]
@@ -43,7 +44,11 @@ mod oracle;
 mod pads;
 mod platform;
 
+pub use gamepad::{Battery, Connection, Finger, Gamepad, Guid, Info, Label, Light, PadType, Power, Sensed, Sensor, SensorInfo};
+
+use gamepad::Ask;
 use platform::Backend;
+use std::time::Duration;
 
 /// The gamepads attached, and what their players do with them.
 ///
@@ -66,6 +71,55 @@ impl Gamepads {
     pub fn poll(&mut self) -> Vec<Event> {
         self.0.poll()
     }
+
+    /// Those that are attached, as of the last poll, the first that came first.
+    pub fn iter(&self) -> impl Iterator<Item = &Gamepad> {
+        self.0.gamepads()
+    }
+
+    /// One of them, if it is still there.
+    pub fn get(&self, pad: Id) -> Option<&Gamepad> {
+        self.iter().find(|gamepad| gamepad.id() == pad)
+    }
+
+    /// Shake a gamepad for so long, or till it is asked again: `low` is how strong the deep rumble is and `high` how
+    /// strong the fine one is, each from 0 to 1. Nothing happens if it can't ([`Info::rumble`]).
+    pub fn rumble(&mut self, pad: Id, low: f32, high: f32, length: Duration) {
+        self.0.ask(pad, Ask::Rumble([low, high].map(strength), length));
+    }
+
+    /// The same for the motors in its triggers ([`Info::trigger_rumble`]).
+    pub fn rumble_triggers(&mut self, pad: Id, left: f32, right: f32, length: Duration) {
+        self.0.ask(pad, Ask::RumbleTriggers([left, right].map(strength), length));
+    }
+
+    /// Give a gamepad's light a color: red, green and blue ([`Info::light`]). One that isn't given one may show whose it
+    /// is with it.
+    pub fn set_light(&mut self, pad: Id, color: [u8; 3]) {
+        self.0.ask(pad, Ask::Light(color));
+    }
+
+    /// Say which player's a gamepad is, from 0, or that it is nobody's. Another that was this player's has the lowest
+    /// number that is free then. One with lights for it shows it ([`Info::player_light`]).
+    pub fn set_player(&mut self, pad: Id, player: Option<u8>) {
+        self.0.ask(pad, Ask::Player(player));
+    }
+
+    /// Have a gamepad's sensors say what they feel ([`EventKind::Sensed`]), or stop them. They don't at first, as that
+    /// takes some of its battery and of everyone's time.
+    pub fn set_sensors(&mut self, pad: Id, on: bool) {
+        self.0.ask(pad, Ask::Sensors(on));
+    }
+
+    /// Send a gamepad a report of its own kind, as SDL's `SDL_SendGamepadEffect` takes it: for a DualSense, the state of
+    /// all its effects, its triggers' too.
+    pub fn send(&mut self, pad: Id, effect: &[u8]) {
+        self.0.ask(pad, Ask::Send(effect.to_vec()));
+    }
+}
+
+fn strength(of: f32) -> u16 {
+    (of.clamp(0.0, 1.0) * 65535.0).round() as u16
 }
 
 /// Why the system's gamepads can't be read.
@@ -96,6 +150,13 @@ pub enum EventKind {
     Released(Button),
     /// An axis is somewhere new: a stick from -1 to 1, left and up negative; a trigger from 0 to 1.
     Moved(Axis, f32),
+    /// A finger was put on a touchpad, or moved there.
+    Touched { touchpad: u8, finger: u8, at: Finger },
+    /// And was taken off.
+    Lifted { touchpad: u8, finger: u8 },
+    /// A sensor felt something. (Only after [`Gamepads::set_sensors`].)
+    Sensed(Sensed),
+    Battery(Battery),
 }
 
 /// A gamepad, from its [`EventKind::Connected`] to its [`EventKind::Disconnected`]. One attached again has a new id.

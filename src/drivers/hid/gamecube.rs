@@ -1,6 +1,7 @@
 //! The GameCube's controllers, by their adapters: Nintendo's for the Wii U, the ones made like it, and EVORETRO's, which
 //! are HID devices of their own kind with their switch on PC. Each has four controllers.
 
+use super::controller::{EVER, Heard};
 use super::{Controller, Gone, Kind, STICKS, TRIGGERS, bytes, press};
 use crate::Button::{self, *};
 use crate::devices::ids::*;
@@ -48,11 +49,12 @@ fn nintendos(controller: &mut Controller) -> Result<(), Gone> {
         return Ok(());
     }
     controller.sleep(Duration::from_millis(10))?;
-    controller.found_several(CONTROLLERS as u8);
+    (0..CONTROLLERS as u8).for_each(|which| controller.found_in(which, controller.info(), None));
     let mut here = [None; CONTROLLERS];
     loop {
-        let places = controller.hear(Duration::MAX, |report| (report.first() == Some(&0x21)).then(|| bytes::<36>(report, 1)).flatten())?;
-        for ((which, ranges), place) in (0..).zip(&mut here).zip(places.iter().flat_map(|places| places.as_chunks::<9>().0)) {
+        let said = controller.attend(EVER, |report| (report.first() == Some(&0x21)).then(|| bytes::<36>(report, 1)).flatten())?;
+        let Heard::Said(places) = said else { continue };
+        for ((which, ranges), place) in (0..).zip(&mut here).zip(places.as_chunks::<9>().0) {
             // (It is there on a wire or without one.)
             if place[0] & 0x30 != 0 {
                 let pad = held(ranges.get_or_insert(Ranges::LEAST), place);
@@ -79,24 +81,26 @@ fn held(ranges: &mut Ranges, place: &[u8; 9]) -> Pad {
 fn evoretros(controller: &mut Controller) -> Result<(), Gone> {
     // (Windows has a device for each.)
     let controllers = if cfg!(windows) { 1 } else { CONTROLLERS };
-    controller.found_several(controllers as u8);
-    (0..controllers as u8).for_each(|which| controller.holds_in(which, Pad::default()));
+    for which in 0..controllers as u8 {
+        controller.found_in(which, controller.info(), None);
+        controller.holds_in(which, Pad::default());
+    }
     let mut ranges = [Ranges::LEAST; CONTROLLERS];
     loop {
-        let (which, pad) = controller
-            .hear(Duration::MAX, |report| {
-                let (which, place, turned) = match report.len() {
-                    // Their firmware's version 7 has one controller, and
-                    9 => (0, report, false),
-                    // the ones before say which, and have its yellow stick the other way around.
-                    10 => (usize::from(report[0]).checked_sub(1)?, &report[1..], true),
-                    _ => return None,
-                };
-                let which = if cfg!(windows) { 0 } else { which };
-                Some((which, held_on_pc(ranges.get_mut(which)?, place, turned)))
-            })?
-            .unwrap_or_default();
-        controller.holds_in(which as u8, pad);
+        let said = controller.attend(EVER, |report| {
+            let (which, place, turned) = match report.len() {
+                // Their firmware's version 7 has one controller, and
+                9 => (0, report, false),
+                // the ones before say which, and have its yellow stick the other way around.
+                10 => (usize::from(report[0]).checked_sub(1)?, &report[1..], true),
+                _ => return None,
+            };
+            let which = if cfg!(windows) { 0 } else { which };
+            Some((which, held_on_pc(ranges.get_mut(which)?, place, turned)))
+        })?;
+        if let Heard::Said((which, pad)) = said {
+            controller.holds_in(which as u8, pad);
+        }
     }
 }
 
@@ -111,14 +115,14 @@ fn held_on_pc(ranges: &mut Ranges, place: &[u8], turned: bool) -> Pad {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Info;
+    use super::super::Listed;
     use super::super::controller::bench::{Bench, Script};
     use super::super::tests::buttons;
     use super::*;
     use crate::Axis;
 
     fn adapter() -> Bench {
-        let info = Info { id: (VENDOR_NINTENDO, PRODUCT_NINTENDO_GAMECUBE_ADAPTER), ..Info::default() };
+        let info = Listed { id: (VENDOR_NINTENDO, PRODUCT_NINTENDO_GAMECUBE_ADAPTER), ..Listed::default() };
         Bench::new(info, Script::default(), &[])
     }
 

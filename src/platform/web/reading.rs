@@ -4,7 +4,8 @@
 use super::mappings::STANDARD;
 use crate::devices::ids::*;
 use crate::devices::{self, UsbId};
-use crate::mapping::guid::{Guid, Info, bus};
+use crate::gamepad::Info;
+use crate::mapping::guid::{self, Guid, bus};
 use crate::mapping::numbered::{LOW, Numbered};
 use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::pads::Pad;
@@ -81,7 +82,7 @@ impl About {
             guid.0[15] = how;
             guid
         };
-        let Info { vendor, product, .. } = guid.info();
+        let guid::Info { vendor, product, .. } = guid.info();
         About { id: (vendor, product), name: better, guid }
     }
 }
@@ -141,7 +142,8 @@ pub struct Reading {
 }
 
 impl Reading {
-    pub fn new(told: &Told, os: Option<Os>, guid: Guid, own: &[Mapping], held: &Held) -> Reading {
+    /// One that has just come, and what it is.
+    pub fn new(told: &Told, os: Option<Os>, about: &About, own: &[Mapping], held: &Held) -> (Reading, Info) {
         let (buttons, axes) = (held.buttons.len(), held.axes.len());
         let hat = match told.standard {
             true if buttons >= 16 => Hat::Buttons,
@@ -152,8 +154,9 @@ impl Reading {
         let counts = [if triggers { 6 } else { axes }, if laid_out { buttons - 6 } else { buttons }, usize::from(hat != Hat::None)];
         // (The browser says where all of these are, so one that is held already counts.)
         let rests: &[i32] = if laid_out { &[0, 0, 0, 0, LOW, LOW] } else { &[] };
-        let mapping = Mapping::find(own.iter(), guid).unwrap_or(&STANDARD[0]);
-        Reading { numbered: Numbered::new(mapping, counts, rests), hat, triggers }
+        let mapping = Mapping::find(own.iter(), about.guid).unwrap_or(&STANDARD[0]);
+        let info = Info::mapped(&about.name, about.id, 0, about.guid, mapping);
+        (Reading { numbered: Numbered::new(mapping, counts, rests), hat, triggers }, info)
     }
 
     /// What it holds now.
@@ -215,7 +218,7 @@ mod tests {
     fn what_is_held_as_it_comes_counts() {
         let (told, mut held) = standard();
         (held.buttons[0], held.buttons[6], held.buttons[12], held.axes[0]) = ((true, 1.0), (true, 1.0), (true, 1.0), -1.0);
-        let pad = Reading::new(&told, None, Guid::default(), &[], &held).read(&held);
+        let pad = Reading::new(&told, None, &About::of(&told, None), &[], &held).0.read(&held);
         assert!(pad.held(Button::South) && pad.held(Button::DPadUp) && !pad.held(Button::Back));
         assert_eq!((pad.axis(Axis::LeftX), pad.axis(Axis::TriggerLeft)), (-1.0, 1.0));
     }

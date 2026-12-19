@@ -2,7 +2,7 @@
 
 use super::plain::{run, wide, wide_triggers};
 use super::descriptor::{Field, fields};
-use super::{Info, Kind, bytes, dpad, place, press, sticks};
+use super::{Listed, Kind, bytes, dpad, place, press, sticks};
 use crate::{Axis, Button, Button::*};
 use crate::devices::{PadType, UsbId, lists};
 use crate::devices::ids::*;
@@ -11,11 +11,11 @@ use crate::pads::Pad;
 pub(super) const BLUETOOTH: Kind = Kind {
     may_be,
     run: |controller| {
-        let id = controller.info.id;
+        let id = controller.listed.id;
         let (elite, share) = (ELITE.contains(&id), !lists::OLD_XBOX_ONE.contains(&id));
         // (They have their reports as they do whatever system they talk to, but for Linux, which may put them together
         // anew, and says how.)
-        if let Some(mut described) = Described::new(fields(&controller.info.descriptor), elite, share) {
+        if let Some(mut described) = Described::new(fields(&controller.listed.descriptor), elite, share) {
             return run(controller, None, None, |pad, report| described.held(pad, report));
         }
         let mut reports = Reports { elite, share, guide_apart: false };
@@ -26,7 +26,7 @@ pub(super) const BLUETOOTH: Kind = Kind {
 const ELITE: [UsbId; 2] =
     [(VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_ELITE_SERIES_2_BLUETOOTH), (VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_ELITE_SERIES_2_BLE)];
 
-fn may_be(info: &Info, pad_type: PadType) -> bool {
+fn may_be(info: &Listed, pad_type: PadType) -> bool {
     // macOS's GameController has the others.
     let microsofts = matches!(
         info.id,

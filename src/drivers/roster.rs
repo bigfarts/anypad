@@ -2,16 +2,17 @@
 //! attached twice is one gamepad, and so are two halves. One that the system reads as a joystick of its own is left to
 //! the HID driver it has here, if it has one.
 
-use crate::devices::{PadType, UsbId};
 use super::hid::Half;
-use crate::devices::ids::*;
 use super::reader::{Key, News, Sent};
-use crate::Event;
+use crate::Id;
+use crate::devices::ids::*;
+use crate::devices::{PadType, UsbId};
+use crate::gamepad::{Ask, Info};
 use crate::pads::{Pad, Pads};
 
 #[derive(Default)]
 pub struct Roster {
-    pads: Pads<Made>,
+    pub pads: Pads<Made>,
     /// Every controller with a driver, in the order they came.
     controllers: Vec<Controller>,
     /// The HID devices with a driver that may be the one for them, and whether it is.
@@ -19,8 +20,8 @@ pub struct Roster {
 }
 
 /// What a gamepad is made of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Made {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Made {
     Of(Key),
     /// The left and the right one.
     OfTwo(Key, Key),
@@ -59,6 +60,7 @@ impl Twins {
 
 struct Controller {
     key: Key,
+    info: Info,
     bluetooth: bool,
     serial: String,
     half: Option<Half>,
@@ -74,19 +76,38 @@ struct Controller {
 
 impl Roster {
     pub fn take(&mut self, Sent { key, news }: Sent) {
-        let controller = Controller { key, bluetooth: false, serial: String::new(), half: None, pad: None, partner: None, by_system: None, was_twin: false };
+        let controller = |info: Box<Info>| Controller { key, info: *info, bluetooth: false, serial: String::new(), half: None, pad: None, partner: None, by_system: None, was_twin: false };
         match news {
             News::Tried { id, pad_type } => self.tried.push((key.0, (id, pad_type), false)),
-            News::BySystem { twins } => {
+            News::BySystem { info, twins } => {
                 self.tried.retain(|(tried, ..)| *tried != key.0);
-                self.controllers.push(Controller { by_system: Some(twins), ..controller });
+                self.controllers.push(Controller { by_system: Some(twins), ..controller(info) });
             }
-            News::Found { bluetooth, serial, half } => {
+            News::Found { info, bluetooth, serial, half } => {
                 self.tried.iter_mut().filter(|(tried, ..)| *tried == key.0).for_each(|(.., found)| *found = true);
                 if !bluetooth {
                     self.controllers.iter_mut().filter(|other| other.bluetooth && other.is(&serial)).for_each(|other| other.pad = None);
                 }
-                self.controllers.push(Controller { bluetooth, serial, half, ..controller });
+                self.controllers.push(Controller { bluetooth, serial, half, ..controller(info) });
+            }
+            News::Is(info) => {
+                if let Some(at) = self.controllers.iter().position(|controller| controller.key == key) {
+                    self.controllers[at].info = *info;
+                    self.gamepads().iter().filter(|(made, _)| made.has(key)).for_each(|(made, _)| self.pads.set_info(made, self.info(*made)));
+                }
+            }
+            News::Sensed(sensed) => {
+                if let Some((made, _)) = self.gamepads().iter().find(|(made, _)| made.has(key))
+                    && let Some(controller) = self.here(key)
+                {
+                    let felt = match controller.half {
+                        Some(half) if matches!(made, Made::Of(_)) => vec![half.felt_sideways(sensed)],
+                        Some(half) => half.felt_of_two(sensed),
+                        None => vec![sensed],
+                    };
+                    felt.into_iter().for_each(|sensed| self.pads.sense(made, sensed));
+                }
+                return;
             }
             News::Holds(pad) => {
                 if let Some(at) = self.controllers.iter().position(|controller| controller.key == key)
@@ -111,18 +132,27 @@ impl Roster {
         self.show();
     }
 
-    /// What has changed since the last time.
-    pub fn events(&mut self) -> Vec<Event> {
-        self.pads.take()
+    /// What something asked of a gamepad asks of each controller it is made of.
+    pub fn asks(&self, pad: Id, what: Ask) -> Vec<(Key, Ask)> {
+        match (self.pads.key(pad), what) {
+            (None, _) => Vec::new(),
+            (Some(Made::Of(key)), what) => vec![(*key, what)],
+            // (The left one is the motor for low sounds, and the right one that for high ones.)
+            (Some(Made::OfTwo(left, right)), Ask::Rumble([low, high], length)) => {
+                vec![(*left, Ask::Rumble([low, 0], length)), (*right, Ask::Rumble([0, high], length))]
+            }
+            (Some(Made::OfTwo(..)), Ask::Send(_)) => Vec::new(),
+            (Some(Made::OfTwo(left, right)), what) => vec![(*left, what.clone()), (*right, what)],
+        }
     }
 
-    /// Which player's each controller is that a gamepad is made of.
-    pub fn players(&self) -> Vec<(Key, u8)> {
-        let of = |made: &Made, player| match *made {
+    /// Whose each controller is now, for those that haven't been told.
+    pub fn new_players(&mut self) -> Vec<(Key, Option<u8>)> {
+        let of = |(made, player)| match made {
             Made::Of(key) => [Some((key, player)), None],
             Made::OfTwo(left, right) => [Some((left, player)), Some((right, player))],
         };
-        self.pads.players().flat_map(|(made, player)| of(made, player)).flatten().collect()
+        self.pads.new_players().into_iter().flat_map(of).flatten().collect()
     }
 
     /// What the controller holds, if there is one and no other.
@@ -168,8 +198,8 @@ impl Roster {
         }
     }
 
-    /// Bring the gamepads up to date with the controllers.
-    fn show(&mut self) {
+    /// What the gamepads are made of, and what each holds.
+    fn gamepads(&self) -> Vec<(Made, Pad)> {
         let gamepad = |controller: &Controller| {
             let pad = controller.pad.filter(|_| !controller.was_twin && !self.is_tried(controller))?;
             match (controller.half, controller.partner.and_then(|partner| self.here(partner))) {
@@ -179,9 +209,42 @@ impl Roster {
                 (None, _) => Some((Made::Of(controller.key), pad)),
             }
         };
-        let gamepads: Vec<(Made, Pad)> = self.controllers.iter().filter_map(gamepad).collect();
+        self.controllers.iter().filter_map(gamepad).collect()
+    }
+
+    /// What a gamepad is.
+    fn info(&self, made: Made) -> Info {
+        let info = |key| self.here(key).map(|controller| (controller.half, &controller.info));
+        match made {
+            Made::Of(key) => match info(key) {
+                Some((Some(half), info)) => half.alone(info),
+                Some((None, info)) => info.clone(),
+                None => Info::default(),
+            },
+            Made::OfTwo(left, right) => info(left).zip(info(right)).map(|((_, left), (_, right))| Half::both(left, right)).unwrap_or_default(),
+        }
+    }
+
+    /// Bring the gamepads up to date with the controllers.
+    fn show(&mut self) {
+        let gamepads = self.gamepads();
         self.pads.retain(|key| gamepads.iter().any(|(one, _)| one == key));
-        gamepads.iter().for_each(|(key, pad)| self.pads.update(key, *pad));
+        for (made, pad) in gamepads {
+            let info = (!self.pads.has(&made)).then(|| self.info(made));
+            if let Some(info) = info {
+                self.pads.connect(&made, info);
+            }
+            self.pads.update(&made, pad);
+        }
+    }
+}
+
+impl Made {
+    fn has(self, controller: Key) -> bool {
+        match self {
+            Made::Of(key) => key == controller,
+            Made::OfTwo(left, right) => left == controller || right == controller,
+        }
     }
 }
 
@@ -195,7 +258,7 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Button, EventKind, EventKind::*};
+    use crate::{Button, EventKind, EventKind::*, Sensed, Sensor};
 
     fn pressed(button: Button) -> Pad {
         let mut pad = Pad::default();
@@ -204,7 +267,16 @@ mod tests {
     }
 
     fn found(bluetooth: bool, serial: &str, half: Option<Half>) -> News {
-        News::Found { bluetooth, serial: serial.into(), half }
+        News::Found { info: Box::default(), bluetooth, serial: serial.into(), half }
+    }
+
+    fn by_system(id: UsbId) -> News {
+        News::BySystem { info: Box::default(), twins: Twins::OfId(id) }
+    }
+
+    /// What was told, by the events.
+    fn events(roster: &mut Roster) -> Vec<crate::Event> {
+        roster.pads.take()
     }
 
     /// A controller plugged in while it is on Bluetooth is one gamepad, read over USB till it is unplugged.
@@ -213,7 +285,7 @@ mod tests {
         let mut roster = Roster::default();
         let mut take = |key, news| {
             roster.take(Sent { key: (key, 0), news });
-            roster.events().into_iter().map(|event| event.kind).collect::<Vec<_>>()
+            events(&mut roster).into_iter().map(|event| event.kind).collect::<Vec<_>>()
         };
         let holds = News::Holds;
         assert_eq!([take(1, found(true, "0102", None)), take(1, holds(Pad::default()))], [vec![], vec![Connected]]);
@@ -230,7 +302,7 @@ mod tests {
         let mut roster = Roster::default();
         let mut take = |key, news| {
             roster.take(Sent { key: (key, 0), news });
-            roster.events().into_iter().map(|event| (event.pad.0, event.kind)).collect::<Vec<(u32, EventKind)>>()
+            events(&mut roster).into_iter().map(|event| (event.pad.0, event.kind)).collect::<Vec<(u32, EventKind)>>()
         };
         for (key, half) in [(1, Half::Left), (2, Half::Left), (3, Half::Right)] {
             assert_eq!(take(key, found(true, "", Some(half))), []);
@@ -252,14 +324,12 @@ mod tests {
             if holds {
                 roster.take(Sent { key: (key, 0), news: News::Holds(Pad::default()) });
             }
-            let mut players: Vec<(u64, u8)> = roster.players().into_iter().map(|(key, player)| (key.0, player)).collect();
-            players.sort_unstable();
-            players
+            roster.new_players().into_iter().map(|(key, player)| (key.0, player)).collect::<Vec<_>>()
         };
-        assert_eq!(players(1, None, true), [(1, 0)]);
-        assert_eq!(players(2, Some(Half::Left), true), [(1, 0), (2, 1)]);
-        assert_eq!(players(3, None, false), [(1, 0), (2, 1)]);
-        assert_eq!(players(4, Some(Half::Right), true), [(1, 0), (2, 1), (4, 1)]);
+        assert_eq!(players(1, None, true), [(1, Some(0))]);
+        assert_eq!(players(2, Some(Half::Left), true), [(2, Some(1))]);
+        assert_eq!(players(3, None, false), []);
+        assert_eq!(players(4, Some(Half::Right), true), [(2, Some(1)), (4, Some(1))]);
     }
 
     /// What the system reads as a joystick of its own is left to a HID driver, from before it has looked at it. It comes
@@ -269,21 +339,42 @@ mod tests {
         let mut roster = Roster::default();
         let mut take = |key, news| {
             roster.take(Sent { key: (key, 0), news });
-            roster.events().into_iter().map(|event| event.kind).collect::<Vec<_>>()
+            events(&mut roster).into_iter().map(|event| event.kind).collect::<Vec<_>>()
         };
         let holds = || News::Holds(Pad::default());
         let (id, pad_type) = ((0x054c, 0x0ce6), PadType::Ps5);
-        assert_eq!([take(1, News::BySystem { twins: Twins::OfId(id) }), take(1, holds())], [vec![], vec![Connected]]);
+        assert_eq!([take(1, by_system(id)), take(1, holds())], [vec![], vec![Connected]]);
         assert_eq!(take(2, News::Tried { id: (0x054c, 0x05c4), pad_type }), [], "another device");
         assert_eq!(take(3, News::Tried { id, pad_type }), [Disconnected]);
         assert_eq!(take(1, News::Holds(pressed(Button::South))), []);
         assert_eq!(take(3, News::Gone), [Connected, Pressed(Button::South)]);
         take(4, News::Tried { id, pad_type });
         assert_eq!([take(4, found(false, "", None)), take(4, holds())], [vec![], vec![Connected]]);
-        assert_eq!([take(5, News::BySystem { twins: Twins::OfId(id) }), take(5, holds())], [[], []], "one that came later");
+        assert_eq!([take(5, by_system(id)), take(5, holds())], [[], []], "one that came later");
         assert_eq!(take(4, News::Gone), [Disconnected]);
         assert_eq!([take(1, News::Gone), take(5, News::Gone)], [[], []]);
-        assert_eq!([take(6, News::BySystem { twins: Twins::OfId(id) }), take(6, holds())], [vec![], vec![Connected]], "attached again, where it can't be opened");
+        assert_eq!([take(6, by_system(id)), take(6, holds())], [vec![], vec![Connected]], "attached again, where it can't be opened");
+    }
+
+    /// Each half of a pair does its part of a rumble, and feels for both.
+    #[test]
+    fn halves_do_their_part() {
+        let mut roster = Roster::default();
+        for (key, half) in [(1, Half::Left), (2, Half::Right)] {
+            roster.take(Sent { key: (key, 0), news: found(true, "", Some(half)) });
+            roster.take(Sent { key: (key, 0), news: News::Holds(Pad::default()) });
+        }
+        let pad = events(&mut roster).last().unwrap().pad;
+        let length = std::time::Duration::from_secs(1);
+        let asks = roster.asks(pad, Ask::Rumble([1, 2], length));
+        assert_eq!(asks, [((1, 0), Ask::Rumble([1, 0], length)), ((2, 0), Ask::Rumble([0, 2], length))]);
+        assert_eq!(roster.asks(Id(0), Ask::Sensors(true)), [], "it is gone");
+        let felt = Sensed { sensor: Sensor::Gyroscope, felt: [1.0; 3], at: length };
+        roster.take(Sent { key: (2, 0), news: News::Sensed(felt) });
+        let sensors = |roster: &mut Roster| events(roster).into_iter().map(|event| event.kind).collect::<Vec<_>>();
+        assert_eq!(sensors(&mut roster), [Sensed(felt), Sensed(crate::Sensed { sensor: Sensor::RightGyroscope, ..felt })]);
+        roster.take(Sent { key: (1, 0), news: News::Sensed(felt) });
+        assert_eq!(sensors(&mut roster), [Sensed(crate::Sensed { sensor: Sensor::LeftGyroscope, ..felt })]);
     }
 
     /// Each controller of a device comes and goes by itself, and all go with it.
@@ -292,7 +383,7 @@ mod tests {
         let mut roster = Roster::default();
         let mut take = |which, news| {
             roster.take(Sent { key: (1, which), news });
-            roster.events().into_iter().map(|event| (event.pad.0, event.kind)).collect::<Vec<(u32, EventKind)>>()
+            events(&mut roster).into_iter().map(|event| (event.pad.0, event.kind)).collect::<Vec<(u32, EventKind)>>()
         };
         (0..4).for_each(|which| assert_eq!(take(which, found(false, "", None)), []));
         assert_eq!(take(2, News::Holds(Pad::default())), [(0, Connected)]);

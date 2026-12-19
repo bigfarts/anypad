@@ -1,7 +1,8 @@
 //! Valve's controllers: both Steam Controllers, and the Steam Deck's own. Till they are told otherwise they are a mouse
 //! and a keyboard too.
 
-use super::{Controller, Gone, Info, Kind, TRIGGERS, bytes, place, press, sticks};
+use super::controller::{EVER, Heard};
+use super::{Controller, Gone, Listed, Kind, TRIGGERS, bytes, place, press, sticks};
 use crate::Button::*;
 use crate::devices;
 use crate::devices::ids::*;
@@ -33,7 +34,7 @@ pub(super) const SECOND: Kind = Kind {
 };
 
 /// Whether it is what a controller is wireless through.
-fn dongle(info: &Info) -> bool {
+fn dongle(info: &Listed) -> bool {
     matches!(info.id.1, PRODUCT_VALVE_STEAM_CONTROLLER_DONGLE | PRODUCT_VALVE_STEAM_PROTEUS_DONGLE | PRODUCT_VALVE_STEAM_NEREID_DONGLE)
 }
 
@@ -107,11 +108,11 @@ fn deck(controller: &mut Controller) -> Result<(), Gone> {
     if tell(controller, &settings).is_err() {
         return Ok(());
     }
-    controller.found(None);
+    controller.found(controller.info());
     controller.holds(Pad::default());
     let mut due = controller.now() + REMINDED;
     loop {
-        if let Some(pad) = controller.hear(due.saturating_duration_since(controller.now()), deck_held)? {
+        if let Heard::Said(pad) = controller.attend(due.saturating_duration_since(controller.now()), deck_held)? {
             controller.holds(pad);
         }
         if controller.now() >= due {
@@ -143,8 +144,8 @@ fn second(controller: &mut Controller) -> Result<(), Gone> {
         Here(bool),
         Holds(Pad),
     }
-    controller.found(None);
-    let mut here = !dongle(&controller.info);
+    controller.found(controller.info());
+    let mut here = !dongle(&controller.listed);
     if here {
         controller.holds(Pad::default());
     }
@@ -154,22 +155,22 @@ fn second(controller: &mut Controller) -> Result<(), Gone> {
             let _ = controller.set_feature(&report(1, &set(&[(LIZARD_MODE, 0)]), 64));
             due = controller.now() + REMINDED;
         }
-        let wait = if here { due.saturating_duration_since(controller.now()) } else { Duration::MAX };
-        let said = controller.hear(wait, |report| match *report {
+        let wait = if here { due.saturating_duration_since(controller.now()) } else { EVER };
+        let said = controller.attend(wait, |report| match *report {
             [0x42 | 0x45 | 0x47, ..] => second_held(report).map(Said::Holds),
             [0x46 | 0x79, 1, ..] => Some(Said::Here(false)),
             [0x46 | 0x79, 2, ..] => Some(Said::Here(true)),
             _ => None,
         })?;
         match said {
-            Some(Said::Holds(pad)) => {
+            Heard::Said(Said::Holds(pad)) => {
                 // (What says it has come may have been missed.)
                 if !here {
                     (here, due) = (true, controller.now());
                 }
                 controller.holds(pad);
             }
-            Some(Said::Here(now)) if now != here => {
+            Heard::Said(Said::Here(now)) if now != here => {
                 (here, due) = (now, controller.now());
                 if here { controller.holds(Pad::default()) } else { controller.away() }
             }
@@ -200,7 +201,7 @@ const PIECE: usize = 18;
 
 /// Send the first controller a command.
 fn tell(controller: &mut Controller, command: &[u8]) -> Result<bool, Gone> {
-    if controller.info.bluetooth {
+    if controller.listed.bluetooth {
         let pieces = command.chunks(PIECE).count();
         return Ok(command.chunks(PIECE).zip(0..).all(|(piece, at)| {
             let last = if usize::from(at) + 1 == pieces { 0x40 } else { 0 };
@@ -224,7 +225,7 @@ fn insist<T>(controller: &mut Controller, mut what: impl FnMut(&mut Controller) 
 
 /// The first controller's answer to a command.
 fn answer(controller: &mut Controller) -> Result<Option<Vec<u8>>, Gone> {
-    if !controller.info.bluetooth {
+    if !controller.listed.bluetooth {
         return insist(controller, |controller| controller.feature(0, 65).ok().map(|answer| answer[1..].to_vec()));
     }
     let mut pieces = Pieces::default();
@@ -256,11 +257,11 @@ fn set_up(controller: &mut Controller) -> Result<bool, Gone> {
 }
 
 fn first(controller: &mut Controller) -> Result<(), Gone> {
-    let dongle = dongle(&controller.info);
+    let dongle = dongle(&controller.listed);
     if !if dongle { tell(controller, &[GET_WIRELESS_STATE])? } else { set_up(controller)? } {
         return Ok(());
     }
-    controller.found(None);
+    controller.found(controller.info());
     let _changed = controller.changed();
     let gone = read_first(controller, !dongle);
     // It is a mouse again for the system. (If it has gone, this does nothing.)
@@ -276,12 +277,13 @@ fn read_first(controller: &mut Controller, mut here: bool) -> Result<(), Gone> {
     }
     let (mut pieces, mut state) = (Pieces::default(), State::default());
     loop {
-        let bluetooth = controller.info.bluetooth;
-        let packet = controller.hear(Duration::MAX, |report| if bluetooth { pieces.add(report) } else { Some(report.to_vec()) })?;
-        let now = match packet.as_deref() {
-            Some([0x01, 0x00, 0x03, length, event, ..]) if *length > 0 => *event != 1,
+        let bluetooth = controller.listed.bluetooth;
+        let said = controller.attend(EVER, |report| if bluetooth { pieces.add(report) } else { Some(report.to_vec()) })?;
+        let Heard::Said(packet) = said else { continue };
+        let now = match &packet[..] {
+            [0x01, 0x00, 0x03, length, event, ..] if *length > 0 => *event != 1,
             // (What says it has come may have been missed.)
-            Some(packet) if state.take(packet).is_some() => true,
+            packet if state.take(packet).is_some() => true,
             _ => continue,
         };
         if now && !here {
@@ -439,7 +441,7 @@ mod tests {
     fn a_dongles_controller_comes_and_goes() {
         let id = (VENDOR_VALVE, PRODUCT_VALVE_STEAM_CONTROLLER_DONGLE);
         let script = Script { features: [(0, report(0, &[GET_ATTRIBUTES], 65))].into(), ..Script::default() };
-        let mut bench = Bench::new(Info { id, interface: Some(1), ..Info::default() }, script, &[]);
+        let mut bench = Bench::new(Listed { id, interface: Some(1), ..Listed::default() }, script, &[]);
         assert!(bench.found.is_some() && bench.pad.is_none());
         assert!(bench.says(&[1, 0, 3, 1, 2]).is_some());
         let mut state = [0; 64];

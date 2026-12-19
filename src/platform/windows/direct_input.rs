@@ -2,29 +2,31 @@
 //! here as they are for the mappings.
 
 use super::mappings::DIRECT_INPUT;
-use super::{Opened, open_device};
+use super::{Opened, Ringer, open_device};
 use crate::devices::{self, PadType, UsbId};
 use crate::drivers::roster::Twins;
 use crate::mapping::guid::{Guid, bus};
-use crate::drivers::hid::{Info, Otherwise};
+use crate::drivers::hid::{Listed, Otherwise};
 use crate::devices::ids::*;
 use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::mapping::numbered::{HIGH, LOW, Numbered};
-use crate::drivers::reader::{Line, News, Reader};
+use crate::drivers::reader::{Asked as Requests, Line, News, Reader};
+use crate::gamepad::Info;
 #[cfg(test)]
 use crate::pads::Pad;
 #[cfg(test)]
 use crate::drivers::steam::Steam;
 use std::ffi::c_void;
 use std::ptr::null_mut;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use windows::Win32::Devices::HumanInterfaceDevice::*;
 use windows::Win32::Foundation::{E_FAIL, HANDLE, HWND};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::CreateEventW;
 use windows::core::{BOOL, GUID, HSTRING, Interface, Owned, PCWSTR, Result};
 
-/// How often a thread that waits looks whether it is still wanted, and whether its joystick is still there.
+/// How often a thread that waits looks whether its joystick is still there.
 const LOOKS: Duration = Duration::from_millis(500);
 
 /// How often a joystick is asked that doesn't tell when something has changed.
@@ -37,19 +39,20 @@ const KNOWS: [Duration; 4] = [Duration::ZERO, Duration::from_millis(100), Durati
 const STARTS: Duration = Duration::from_millis(50);
 
 /// How to read a device just found that turns out to be none of the drivers', if it is a gamepad.
-pub(super) fn otherwise(reader: &Reader, info: &Info, path: &HSTRING) -> Option<Otherwise<Opened>> {
-    let (id, mapping, path) = (info.id, mapping(reader, info)?, path.clone());
+pub(super) fn otherwise(reader: &Reader, info: &Listed, path: &HSTRING) -> Option<Otherwise<Opened>> {
+    let (id, (guid, mapping), path) = (info.id, mapping(reader, info)?, path.clone());
+    let about = Info::mapped(&info.name(), id, 0, guid, &mapping);
     Some(Box::new(move |device: Opened, line: &Line| {
         // (DirectInput opens it for itself.)
         drop(device);
-        line.tell(0, News::BySystem { twins: Twins::OfId(id) });
+        line.tell(0, News::BySystem { info: about.into(), twins: Twins::OfId(id) });
         if let Err(why) = read(&path, id, &mapping, line) {
             log::debug!("gamepad: a joystick is gone: {why}");
         }
     }))
 }
 
-fn mapping(reader: &Reader, info: &Info) -> Option<Mapping> {
+fn mapping(reader: &Reader, info: &Listed) -> Option<(Guid, Mapping)> {
     let id = info.id;
     // (These are XInput's.)
     if matches!(devices::pad_type(id, None, false), PadType::Xbox360 | PadType::XboxOne) || id == (VENDOR_VALVE, PRODUCT_STEAM_VIRTUAL_GAMEPAD) {
@@ -57,7 +60,7 @@ fn mapping(reader: &Reader, info: &Info) -> Option<Mapping> {
     }
     let bus = if id.0 != 0 && id.1 != 0 { bus::USB } else { bus::BLUETOOTH };
     let guid = Guid::new(bus, (id.0, id.1, 0), Some(&info.maker), Some(&info.product), 0, 0);
-    Mapping::find(reader.steam.mappings.iter().chain(DIRECT_INPUT), guid).cloned()
+    Some((guid, Mapping::find(reader.steam.mappings.iter().chain(DIRECT_INPUT), guid)?.clone()))
 }
 
 /// Read it till it is gone, or not wanted.
@@ -69,6 +72,7 @@ pub(super) fn read(path: &HSTRING, id: UsbId, mapping: &Mapping, line: &Line) ->
         return Ok(());
     };
     let joystick = joystick?;
+    line.ring_with(joystick.ringer.bell());
     let mut numbered = joystick.numbered(id, mapping);
     // (It may be another program's alone for now.)
     if joystick.acquire().is_ok() {
@@ -77,7 +81,9 @@ pub(super) fn read(path: &HSTRING, id: UsbId, mapping: &Mapping, line: &Line) ->
     }
     let mut held = numbered.pad();
     line.tell(0, News::Holds(held));
+    let mut requests = Requests::default();
     while line.wanted() {
+        while requests.next(line, Instant::now()).is_some() {}
         joystick.wait();
         let looked = joystick.look(&mut numbered, |numbered| {
             if numbered.pad() != held {
@@ -98,6 +104,7 @@ struct Joystick {
     inputs: Inputs,
     /// Set when something has changed.
     changed: Owned<HANDLE>,
+    ringer: Arc<Ringer>,
     /// Whether it tells of that, and keeps what it was. One that doesn't is asked what it holds.
     tells: bool,
 }
@@ -154,7 +161,7 @@ impl Joystick {
         };
         let Objects { mut inputs, .. } = objects;
         inputs.axes.sort();
-        Ok(Joystick { device, inputs, changed, tells })
+        Ok(Joystick { device, inputs, changed, ringer: Ringer::new()?, tells })
     }
 
     fn numbered(&self, id: UsbId, mapping: &Mapping) -> Numbered {
@@ -167,11 +174,9 @@ impl Joystick {
         unsafe { self.device.Acquire() }
     }
 
-    /// Wait till something has changed, or for a while.
+    /// Wait till something has changed, or is asked of it, or for a while.
     fn wait(&self) {
-        let wait = if self.tells { LOOKS } else { ASKED };
-        // SAFETY: an event that is kept.
-        unsafe { WaitForSingleObject(*self.changed, wait.as_millis() as u32) };
+        self.ringer.wait(*self.changed, if self.tells { LOOKS } else { ASKED });
     }
 
     /// Have `numbered` do what it has done since the last time, and look at that after each.
@@ -392,8 +397,8 @@ pub(super) struct Asked(Joystick, Numbered);
 
 #[cfg(test)]
 impl Asked {
-    pub fn of(info: &Info, path: &HSTRING) -> Option<Asked> {
-        let mapping = mapping(&Reader::new(Steam::default()).0, info)?;
+    pub fn of(info: &Listed, path: &HSTRING) -> Option<Asked> {
+        let (_, mapping) = mapping(&Reader::new(Steam::default()).0, info)?;
         let joystick = Joystick::at(path).unwrap()?;
         let mut numbered = joystick.numbered(info.id, &mapping);
         joystick.acquire().unwrap();

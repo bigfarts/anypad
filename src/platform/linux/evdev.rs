@@ -5,15 +5,17 @@
 mod against_sdl;
 
 use super::mappings::EVDEV;
-use super::{Ask, ready};
+use super::{Ask, Ringer};
 use crate::devices::{self, UsbId};
 use crate::drivers::roster::Twins;
 use crate::mapping::guid::Guid;
 use crate::devices::ids::*;
 use crate::mapping::{DOWN, Input, LEFT, Mapping, Output, RIGHT, Span, UP};
 use crate::mapping::numbered::{HIGH, LOW, Numbered};
-use crate::drivers::reader::{Line, News, Reader};
+use crate::drivers::hid::LONGEST;
+use crate::drivers::reader::{Asked, Line, News, Reader};
 use crate::drivers::steam::Labels;
+use crate::gamepad::Info;
 use crate::{Axis, Button};
 use rustix::fs::{major, minor};
 use rustix::io::Errno;
@@ -23,10 +25,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-/// How often a thread that waits looks whether it is still wanted.
-const LOOKS: Duration = Duration::from_millis(500);
+use std::time::Instant;
 
 // Kinds of events.
 const SYN: u16 = 0;
@@ -159,7 +158,7 @@ impl About {
 
     /// Have it read, if it is a gamepad.
     fn attach(&self, reader: &Reader, device: File) -> io::Result<()> {
-        let name = devices::name(self.id).unwrap_or(self.name.trim());
+        let name = &*devices::full_name(self.id, "", &self.name);
         log::debug!("gamepad: a joystick: {name}, {:04x}:{:04x}", self.id.0, self.id.1);
         let keys = Bits::of(&device, KEY)?;
         let version = match self.id {
@@ -185,10 +184,12 @@ impl About {
         let line = reader.line();
         // (The program `xow` reads a controller over raw USB, and this is what it makes of it.)
         let is_xows = self.id == (VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_S) && version == 0 && self.name == "Xbox One S Controller";
-        line.tell(0, News::BySystem { twins: if is_xows { Twins::None } else { Twins::OfId(self.id) } });
-        let (labels, slot) = (Labels::of(&reader.steam), self.slot);
+        let info = Info::mapped(name, self.id, version, guid, &mapping);
+        line.tell(0, News::BySystem { info: info.into(), twins: if is_xows { Twins::None } else { Twins::OfId(self.id) } });
+        let (labels, slot, ringer) = (Labels::of(&reader.steam), self.slot, Ringer::new()?);
+        line.ring_with(ringer.bell());
         line.thread(move |line| {
-            if let Err(why) = joystick.read(numbered, &line, labels, slot) {
+            if let Err(why) = joystick.read(numbered, &line, &ringer, labels, slot) {
                 log::debug!("gamepad: a joystick is gone: {why}");
             }
         });
@@ -427,17 +428,18 @@ impl Joystick {
     }
 
     /// Read it till it is gone, or not wanted.
-    fn read(mut self, mut numbered: Numbered, line: &Line, mut labels: Labels, slot: Option<u32>) -> io::Result<()> {
+    fn read(mut self, mut numbered: Numbered, line: &Line, ringer: &Ringer, mut labels: Labels, slot: Option<u32>) -> io::Result<()> {
         numbered.by_label = labels.now(|| slot);
         self.ask_all(&mut numbered)?;
         let mut held = numbered.pad();
         line.tell(0, News::Holds(held));
-        let (mut lost, mut events) = (false, [0; EVENT * 64]);
+        let (mut lost, mut events, mut asked) = (false, [0; EVENT * 64], Asked::default());
         while line.wanted() {
-            numbered.by_label = labels.now(|| slot);
-            if !ready(&self.device, LOOKS)? {
+            while asked.next(line, Instant::now()).is_some() {}
+            if !ringer.wait(&self.device, LONGEST)? {
                 continue;
             }
+            numbered.by_label = labels.now(|| slot);
             let length = self.device.read(&mut events)?;
             for event in events[..length].as_chunks::<EVENT>().0 {
                 let word = |at: usize| u16::from_ne_bytes([event[WHEN + at], event[WHEN + at + 1]]);

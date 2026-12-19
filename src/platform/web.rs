@@ -18,8 +18,9 @@ mod mappings;
 mod reading;
 
 use super::Backend;
+use crate::gamepad::{Ask, Gamepad};
 use crate::pads::Pads;
-use crate::{Error, Event};
+use crate::{Error, Event, Id};
 use reading::{About, Held, Os, Reading, Told};
 use std::collections::HashMap;
 use wasm_bindgen::{JsCast as _, JsValue};
@@ -53,11 +54,23 @@ impl Backend for Gamepads {
             let reading = readings.entry(pad.index()).or_insert_with(|| {
                 let standard = pad.mapping() == web_sys::GamepadMappingType::Standard;
                 let told = Told { id: pad.id(), standard, trigger_rumble: has_effect(pad, "trigger-rumble") };
-                Reading::new(&told, *os, About::of(&told, *os).guid, &[], &held)
+                let (reading, info) = Reading::new(&told, *os, &About::of(&told, *os), &[], &held);
+                known.connect(&pad.index(), info);
+                reading
             });
             known.update(&pad.index(), reading.read(&held));
         }
         self.pads.take()
+    }
+
+    fn gamepads(&self) -> impl Iterator<Item = &Gamepad> {
+        self.pads.iter()
+    }
+
+    fn ask(&mut self, pad: Id, what: Ask) {
+        if let Ask::Player(player) = what {
+            self.pads.set_player(pad, player);
+        }
     }
 }
 

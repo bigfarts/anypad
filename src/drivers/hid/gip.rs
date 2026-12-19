@@ -6,7 +6,8 @@
 //! headset or a keyboard, isn't read.
 
 use super::plain::wide_triggers;
-use super::{Controller, Gone, Info, Kind, bytes, place, press, stick, sticks, trigger_buttons};
+use super::controller::{EVER, Heard};
+use super::{Controller, Gone, Listed, Kind, bytes, place, press, stick, sticks, trigger_buttons};
 use crate::Axis::{RightX, RightY, TriggerLeft, TriggerRight};
 use crate::Button::*;
 use crate::devices::{PadType, UsbId, lists};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 
 pub(super) const GIP: Kind = Kind { may_be, run };
 
-fn may_be(info: &Info, pad_type: PadType) -> bool {
+fn may_be(info: &Listed, pad_type: PadType) -> bool {
     // (The other interfaces are for its sound.)
     info.class == (0xff, 71, 208) && info.interface == Some(0) && pad_type == PadType::XboxOne
 }
@@ -146,16 +147,16 @@ struct Gip<'a, 'b> {
 }
 
 fn run(controller: &mut Controller) -> Result<(), Gone> {
-    controller.found(None);
-    let (id, known) = (controller.info.id, Known::Nothing { by: controller.now() + HELLO_WITHIN });
+    controller.found(controller.info());
+    let (id, known) = (controller.listed.id, Known::Nothing { by: controller.now() + HELLO_WITHIN });
     let mut gip = Gip { controller, id, known, about: About::usual(id), firmware: (0, 0), paddles: None, parts: None, numbers: [0; 3], pad: None };
     if id == (VENDOR_PDP, PRODUCT_PDP_ROCK_CANDY) {
         // (It doesn't say hello.)
         gip.ask(ASKED_AGAIN);
     }
     loop {
-        let wait = gip.next().map_or(Duration::MAX, |next| next.saturating_duration_since(gip.controller.now()));
-        if let Some(packet) = gip.controller.read(wait)? {
+        let wait = gip.next().map_or(EVER, |next| next.saturating_duration_since(gip.controller.now()));
+        if let Heard::Said(packet) = gip.controller.attend(wait, |packet| Some(packet.to_vec()))? {
             gip.hear(&packet);
         }
         gip.look_after();
@@ -617,8 +618,8 @@ pub(super) mod tests {
         answers
     }
 
-    fn info(id: UsbId) -> Info {
-        Info { id, class: CLASS, interface: Some(0), ..Info::default() }
+    fn info(id: UsbId) -> Listed {
+        Listed { id, class: CLASS, interface: Some(0), ..Listed::default() }
     }
 
     fn held(buttons: [u8; 2], length: usize) -> Vec<u8> {

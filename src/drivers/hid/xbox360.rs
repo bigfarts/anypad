@@ -1,11 +1,12 @@
 //! The Xbox 360's controllers, wired and through the wireless receiver, and the many made like them.
 
-use super::controller::LOOKS;
+use super::controller::{EVER, Heard};
 use super::plain::run_lit;
-use super::{Controller, Gone, Info, Kind, place, press, sticks, triggers};
+use super::{Controller, Gone, Listed, Kind, place, press, sticks, triggers};
 use crate::Button::*;
 use crate::devices::PadType;
 use crate::devices::ids::*;
+use crate::gamepad::Ask;
 use crate::pads::Pad;
 
 pub(super) const WIRED: Kind = Kind { may_be: wired_may_be, run: wired };
@@ -16,11 +17,11 @@ pub(super) const WIRELESS: Kind = Kind { may_be: wireless_may_be, run: wireless 
 const WIRELESS_PROTOCOL: u8 = 129;
 
 /// Whether it is the gamepad Steam gives its games, which on macOS says it is a wired controller.
-fn steams_own(info: &Info) -> bool {
+fn steams_own(info: &Listed) -> bool {
     cfg!(target_os = "macos") && info.id == (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRED_CONTROLLER) && info.version == 0
 }
 
-fn wired_may_be(info: &Info, pad_type: PadType) -> bool {
+fn wired_may_be(info: &Listed, pad_type: PadType) -> bool {
     match info.id {
         (VENDOR_ASTRO, PRODUCT_ASTRO_C40_XBOX360) => return true,
         // (A SHIELD's doesn't talk like one.)
@@ -39,7 +40,7 @@ fn wired_may_be(info: &Info, pad_type: PadType) -> bool {
     pad_type == PadType::Xbox360
 }
 
-fn wireless_may_be(info: &Info, pad_type: PadType) -> bool {
+fn wireless_may_be(info: &Listed, pad_type: PadType) -> bool {
     let receiver = matches!(
         info.id,
         (
@@ -51,7 +52,7 @@ fn wireless_may_be(info: &Info, pad_type: PadType) -> bool {
 }
 
 fn wired(controller: &mut Controller) -> Result<(), Gone> {
-    let up = if controller.info.driver_360 || steams_own(&controller.info) { -1 } else { 1 };
+    let up = if controller.listed.driver_360 || steams_own(&controller.listed) { -1 } else { 1 };
     run_lit(controller, None, None, |player| Some(vec![0x01, 0x03, light(player)]), |pad, report| {
         *pad = held(report, up).filter(|_| report[0] == 0)?;
         Some(())
@@ -69,12 +70,9 @@ fn wireless(controller: &mut Controller) -> Result<(), Gone> {
     if controller.write(&[0x08, 0x00, 0x0f, 0xc0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err() {
         return Ok(());
     }
-    controller.found(None);
+    controller.found(controller.info());
     let mut here = false;
     loop {
-        if let Some(player) = controller.new_player() {
-            let _ = controller.write(&[0x00, 0x00, 0x08, 0x40 + light(player), 0, 0, 0, 0, 0, 0, 0, 0]);
-        }
         enum Said {
             Here(bool),
             Holds(Pad),
@@ -86,12 +84,15 @@ fn wireless(controller: &mut Controller) -> Result<(), Gone> {
             [0x00, kind, _, _, state @ ..] if state.len() == 25 && kind & 1 != 0 => held(state, 1).map(Said::Holds),
             _ => None,
         };
-        match controller.hear(LOOKS, said)? {
-            Some(Said::Here(now)) if now != here => {
+        match controller.attend(EVER, said)? {
+            Heard::Said(Said::Here(now)) if now != here => {
                 here = now;
                 if here { controller.holds(Pad::default()) } else { controller.away() }
             }
-            Some(Said::Holds(pad)) if here => controller.holds(pad),
+            Heard::Said(Said::Holds(pad)) if here => controller.holds(pad),
+            Heard::Asked(_, Ask::Player(Some(player))) => {
+                let _ = controller.write(&[0x00, 0x00, 0x08, 0x40 + light(player), 0, 0, 0, 0, 0, 0, 0, 0]);
+            }
             _ => {}
         }
     }
@@ -120,7 +121,7 @@ mod tests {
     /// A receiver's controller is there while it says so, whatever else it says.
     #[test]
     fn a_receivers_controller_comes_and_goes() {
-        let info = Info { id: (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRELESS_RECEIVER), ..Info::default() };
+        let info = Listed { id: (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRELESS_RECEIVER), ..Listed::default() };
         let mut bench = Bench::new(info, Script::default(), &[]);
         assert!(bench.found.is_some() && bench.pad.is_none());
         let mut said = [0; 29];
@@ -131,23 +132,20 @@ mod tests {
         assert_eq!(bench.says(&[0x08, 0x00]), None);
     }
 
-    /// It shows whose it is once it is there, and again if it has been away.
+    /// It shows whose it is each time that is asked, in four lights.
     #[test]
     fn a_light_shows_whose_it_is() {
-        let info = Info { id: (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRELESS_RECEIVER), ..Info::default() };
+        let info = Listed { id: (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRELESS_RECEIVER), ..Listed::default() };
         let mut bench = Bench::new(info, Script::default(), &[]);
         bench.written.clear();
         let mut lights = |player: Option<u8>, says: &[u8]| {
-            player.into_iter().for_each(|player| bench.is_players(player));
+            player.into_iter().for_each(|player| bench.asks(Ask::Player(Some(player))));
             bench.says(says);
-            bench.wait(LOOKS);
             std::mem::take(&mut bench.written).into_iter().map(|report| report[3]).collect::<Vec<_>>()
         };
-        assert_eq!(lights(Some(1), &[0x08, 0x00]), []);
-        assert_eq!(lights(None, &[0x08, 0x80]), [0x47]);
+        assert_eq!(lights(None, &[0x08, 0x80]), []);
+        assert_eq!(lights(Some(1), &[0x08, 0x80]), [0x47]);
         assert_eq!(lights(None, &[0x08, 0x80]), []);
         assert_eq!(lights(Some(6), &[0x08, 0x80]), [0x48]);
-        assert_eq!(lights(None, &[0x08, 0x00]), []);
-        assert_eq!(lights(None, &[0x08, 0x80]), [0x48]);
     }
 }

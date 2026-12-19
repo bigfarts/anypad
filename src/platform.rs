@@ -1,12 +1,19 @@
 //! Each system's gamepads, all behind one [`Backend`]: the module for the target is the one built, and [`open`] gives its
 //! [`Gamepads`]. What systems share is beside this: the desktops read through [`crate::drivers`].
 
-use crate::Event;
+use crate::gamepad::{Ask, Gamepad};
+use crate::{Event, Id};
 
 /// A system's gamepads.
 pub(crate) trait Backend {
     /// What changed since the last poll, in order.
     fn poll(&mut self) -> Vec<Event>;
+
+    /// Those that are attached.
+    fn gamepads(&self) -> impl Iterator<Item = &Gamepad>;
+
+    /// Have one do something, if it can.
+    fn ask(&mut self, pad: Id, what: Ask);
 }
 
 // (Android's, iOS's and the browser's are built for the tests of a desktop too.)

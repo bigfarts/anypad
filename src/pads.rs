@@ -1,8 +1,8 @@
 //! What every system's module shares: each pad's state as last seen, and the events of what changed since. However a
 //! module reads its pads, it says what one holds now ([`Pads::update`]), and this says what that changed.
 
+use crate::gamepad::{Battery, Finger, Gamepad, Info, Sensed};
 use crate::{Axis, Button, Event, EventKind, Id};
-use std::collections::HashMap;
 
 /// Every button, in the order their changes are emitted: [`Button`]'s own order, so a button's place here is its
 /// discriminant (`tests`).
@@ -42,12 +42,18 @@ pub(crate) const AXES: [Axis; 6] = [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis
 /// backend's threshold). Coming to rest, or to an end, always counts.
 const AXIS_EPSILON: f32 = 1.0 / 512.0;
 
-/// One pad's state: the buttons held, and each axis's value (sticks in `[-1, 1]` with up and left negative,
-/// triggers in `[0, 1]`).
+/// How many touchpads a pad may have, and how many fingers each may tell apart.
+const TOUCHPADS: usize = 2;
+const FINGERS: usize = 2;
+
+/// One pad's state: the buttons held, each axis's value (sticks in `[-1, 1]` with up and left negative, triggers in
+/// `[0, 1]`), the fingers on its touchpads, and its battery.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Pad {
     held: [bool; BUTTONS.len()],
     axes: [f32; AXES.len()],
+    fingers: [[Option<Finger>; FINGERS]; TOUCHPADS],
+    battery: Battery,
 }
 
 impl Pad {
@@ -69,86 +75,139 @@ impl Pad {
         self.axes[axis as usize] = value.clamp(low, 1.0);
     }
 
-    /// What two halves hold together, each having nothing in the other's places.
+    pub fn finger(&self, touchpad: u8, finger: u8) -> Option<Finger> {
+        *self.fingers.get(usize::from(touchpad))?.get(usize::from(finger))?
+    }
+
+    /// Put a finger on a touchpad, or take it off.
+    #[cfg_attr(not(any(desktop, target_vendor = "apple")), allow(dead_code))]
+    pub fn touch(&mut self, touchpad: usize, finger: usize, to: Option<Finger>) {
+        self.fingers[touchpad][finger] = to.map(|at| Finger { x: at.x.clamp(0.0, 1.0), y: at.y.clamp(0.0, 1.0), pressure: at.pressure.clamp(0.0, 1.0) });
+    }
+
+    pub fn battery(&self) -> Battery {
+        self.battery
+    }
+
+    #[cfg_attr(not(any(desktop, target_vendor = "apple")), allow(dead_code))]
+    pub fn set_battery(&mut self, battery: Battery) {
+        self.battery = battery;
+    }
+
+    /// What two halves hold together, each having nothing in the other's places. (The battery is the emptier one.)
     #[cfg_attr(not(desktop), allow(dead_code))]
     pub fn join(&self, other: &Pad) -> Pad {
         Pad {
             held: std::array::from_fn(|at| self.held[at] || other.held[at]),
             axes: std::array::from_fn(|at| if self.axes[at] == 0.0 { other.axes[at] } else { self.axes[at] }),
+            fingers: self.fingers,
+            battery: if other.battery.percent < self.battery.percent { other.battery } else { self.battery },
         }
     }
 }
 
-/// The pads known, by the backend's own key for each (a controller's address, a device's id), with their [`Id`]s
-/// and state, and the events not handed out yet.
+/// The gamepads known, by the backend's own key for each (a controller's address, a device's id), the first that came
+/// first, and the events not handed out yet.
 pub(crate) struct Pads<K> {
-    known: HashMap<K, Known>,
+    known: Vec<(K, Gamepad)>,
     next_id: u32,
     queue: Vec<Event>,
-}
-
-struct Known {
-    id: Id,
-    /// Which player's it is, from 0: the lowest number that was free when it came.
-    player: u8,
-    pad: Pad,
+    /// Which of them have to be told whose they are.
+    new_players: Vec<Id>,
 }
 
 impl<K> Default for Pads<K> {
     fn default() -> Self {
-        Pads { known: HashMap::new(), next_id: 0, queue: Vec::new() }
+        Pads { known: Vec::new(), next_id: 0, queue: Vec::new(), new_players: Vec::new() }
     }
 }
 
-impl<K: std::hash::Hash + Eq + Clone> Pads<K> {
-    /// The pad `key` is there: `Connected` if it is new, with an [`Id`] never given before and its state at rest.
-    pub fn connect(&mut self, key: &K) -> Id {
-        if let Some(known) = self.known.get(key) {
+impl<K: Eq + Clone> Pads<K> {
+    /// A gamepad that may be new: `Connected` if it is, with an [`Id`] never given before and its state at rest.
+    pub fn connect(&mut self, key: &K, info: Info) -> Id {
+        if let Some((_, known)) = self.known.iter().find(|(known, _)| known == key) {
             return known.id;
         }
         let id = Id(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
-        let player = (0..u8::MAX).find(|player| self.known.values().all(|known| known.player != *player)).unwrap_or(u8::MAX);
-        self.known.insert(key.clone(), Known { id, player, pad: Pad::default() });
+        let player = self.free_player();
+        self.known.push((key.clone(), Gamepad { id, player, info, pad: Pad::default() }));
+        self.new_players.push(id);
         self.queue.push(Event { pad: id, kind: EventKind::Connected });
         id
     }
 
     /// The pad `key` is gone: `Disconnected`, if it was known.
     pub fn disconnect(&mut self, key: &K) {
-        if let Some(Known { id, .. }) = self.known.remove(key) {
-            self.queue.push(Event { pad: id, kind: EventKind::Disconnected });
-        }
+        self.retain(|known| known != key);
     }
 
     /// Every pad but those to keep is gone, the first that came first.
-    #[cfg_attr(not(desktop), allow(dead_code))]
     pub fn retain(&mut self, keep: impl Fn(&K) -> bool) {
-        let mut gone: Vec<(Id, K)> = self.known.iter().filter(|(key, _)| !keep(key)).map(|(key, known)| (known.id, key.clone())).collect();
-        gone.sort_by_key(|(id, _)| id.0);
-        gone.iter().for_each(|(_, key)| self.disconnect(key));
+        let gone = self.known.extract_if(.., |(key, _)| !keep(key));
+        self.queue.extend(gone.map(|(_, known)| Event { pad: known.id, kind: EventKind::Disconnected }));
     }
 
-    /// The state of the pad `key` as last seen (at rest for one not known).
-    #[cfg(test)]
-    pub fn state(&self, key: &K) -> Pad {
-        self.known.get(key).map(|known| known.pad).unwrap_or_default()
+    pub fn has(&self, key: &K) -> bool {
+        self.known.iter().any(|(known, _)| known == key)
     }
 
-    /// Which player's each pad is, from 0. (A browser's and Android's can't be told.)
+    pub fn iter(&self) -> impl Iterator<Item = &Gamepad> {
+        self.known.iter().map(|(_, known)| known)
+    }
+
+    /// The key of the one with an id.
+    pub fn key(&self, id: Id) -> Option<&K> {
+        self.known.iter().find(|(_, known)| known.id == id).map(|(key, _)| key)
+    }
+
+    /// The lowest number that no gamepad has.
+    fn free_player(&self) -> Option<u8> {
+        (0..u8::MAX).find(|player| self.known.iter().all(|(_, known)| known.player != Some(*player)))
+    }
+
+    /// Say whose one is. Another that was this player's has the lowest number that is free then.
+    pub fn set_player(&mut self, id: Id, player: Option<u8>) {
+        let at = |wanted: &dyn Fn(&Gamepad) -> bool| self.known.iter().position(|(_, known)| wanted(known));
+        let Some(this) = at(&|known| known.id == id && known.player != player) else { return };
+        let other = at(&|known| player.is_some() && known.player == player);
+        self.known[this].1.player = player;
+        self.new_players.push(id);
+        if let Some(other) = other {
+            self.known[other].1.player = None;
+            self.known[other].1.player = self.free_player();
+            self.new_players.push(self.known[other].1.id);
+        }
+    }
+
+    /// Those that have to be told whose they are now. (A browser's and Android's can't be.)
     #[cfg_attr(not(any(desktop, target_vendor = "apple")), allow(dead_code))]
-    pub fn players(&self) -> impl Iterator<Item = (&K, u8)> {
-        self.known.iter().map(|(key, known)| (key, known.player))
+    pub fn new_players(&mut self) -> Vec<(K, Option<u8>)> {
+        let new = std::mem::take(&mut self.new_players);
+        self.known.iter().filter(|(_, known)| new.contains(&known.id)).map(|(key, known)| (key.clone(), known.player)).collect()
     }
 
-    /// The pad `key` holds `now` (connected first if new): an event for each button and axis that changed.
+    /// What a gamepad is has changed.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub fn set_info(&mut self, key: &K, info: Info) {
+        self.known.iter_mut().filter(|(known, _)| known == key).for_each(|(_, known)| known.info = info.clone());
+    }
+
+    /// What one of a gamepad's sensors felt.
+    #[cfg_attr(not(any(desktop, target_vendor = "apple")), allow(dead_code))]
+    pub fn sense(&mut self, key: &K, sensed: Sensed) {
+        if let Some((_, known)) = self.known.iter().find(|(known, _)| known == key) {
+            self.queue.push(Event { pad: known.id, kind: EventKind::Sensed(sensed) });
+        }
+    }
+
+    /// The pad `key` holds `now`: an event for each thing that changed.
     pub fn update(&mut self, key: &K, now: Pad) {
-        let id = self.connect(key);
-        let Some(Known { pad: was, .. }) = self.known.get_mut(key) else { return };
+        let Some((_, Gamepad { id, pad: was, .. })) = self.known.iter_mut().find(|(known, _)| known == key) else { return };
+        let mut say = |kind| self.queue.push(Event { pad: *id, kind });
         for button in BUTTONS {
             if now.held(button) != was.held(button) {
-                let kind = if now.held(button) { EventKind::Pressed(button) } else { EventKind::Released(button) };
-                self.queue.push(Event { pad: id, kind });
+                say(if now.held(button) { EventKind::Pressed(button) } else { EventKind::Released(button) });
                 was.set(button, now.held(button));
             }
         }
@@ -156,9 +215,23 @@ impl<K: std::hash::Hash + Eq + Clone> Pads<K> {
             let (value, before) = (now.axis(axis), was.axis(axis));
             let settled = value != before && (value == 0.0 || value.abs() == 1.0);
             if (value - before).abs() >= AXIS_EPSILON || settled {
-                self.queue.push(Event { pad: id, kind: EventKind::Moved(axis, value) });
+                say(EventKind::Moved(axis, value));
                 was.set_axis(axis, value);
             }
+        }
+        for (touchpad, (fingers, before)) in (0..).zip(now.fingers.iter().zip(&was.fingers)) {
+            for (finger, (at, before)) in (0..).zip(fingers.iter().zip(before)) {
+                match *at {
+                    _ if at == before => {}
+                    Some(at) => say(EventKind::Touched { touchpad, finger, at }),
+                    None => say(EventKind::Lifted { touchpad, finger }),
+                }
+            }
+        }
+        was.fingers = now.fingers;
+        if now.battery != was.battery {
+            say(EventKind::Battery(now.battery));
+            was.battery = now.battery;
         }
     }
 
@@ -189,8 +262,11 @@ mod tests {
         let mut pads = Pads::<u32>::default();
         let mut numbers = |gone: &[u32], come: &[u32]| {
             gone.iter().for_each(|key| pads.disconnect(key));
-            come.iter().for_each(|key| pads.update(key, Pad::default()));
-            let mut numbers: Vec<(u32, u8)> = pads.players().map(|(key, player)| (*key, player)).collect();
+            for key in come {
+                pads.connect(key, Info::default());
+            }
+            assert_eq!(pads.new_players().len(), come.len());
+            let mut numbers: Vec<(u32, u8)> = pads.known.iter().map(|(key, known)| (*key, known.player.unwrap())).collect();
             numbers.sort_unstable();
             numbers
         };
@@ -207,6 +283,7 @@ mod tests {
         let mut pad = Pad::default();
         pad.set(Button::South, true);
         pad.set_axis(Axis::LeftX, 0.5);
+        pads.connect(&7, Info::default());
         pads.update(&7, pad);
         let kinds: Vec<EventKind> = drain(&mut pads).into_iter().map(|e| e.kind).collect();
         assert!(matches!(kinds[..], [EventKind::Connected, EventKind::Pressed(Button::South), EventKind::Moved(Axis::LeftX, value)] if value == 0.5));
@@ -223,12 +300,45 @@ mod tests {
         pads.update(&7, pad);
         let kinds: Vec<EventKind> = drain(&mut pads).into_iter().map(|e| e.kind).collect();
         assert!(matches!(kinds[..], [EventKind::Released(Button::South), EventKind::Moved(Axis::LeftX, value)] if value == 0.0));
-        assert_eq!(pads.state(&7), pad);
+        assert_eq!(pads.iter().next().unwrap().pad, pad);
 
         pads.disconnect(&7);
-        pads.update(&7, Pad::default());
+        pads.connect(&7, Info::default());
         let seen: Vec<(Id, bool)> = drain(&mut pads).into_iter().map(|e| (e.pad, matches!(e.kind, EventKind::Connected))).collect();
         assert_eq!(seen, [(Id(0), false), (Id(1), true)], "disconnected, then connected anew");
+    }
+
+    /// A game may say whose a gamepad is, and one it was another's moves on.
+    #[test]
+    fn a_player_has_one_gamepad() {
+        let mut pads = Pads::<u32>::default();
+        let ids = [5, 6].map(|key| pads.connect(&key, Info::default()));
+        pads.new_players();
+        pads.set_player(ids[0], Some(1));
+        assert_eq!(pads.new_players(), [(5, Some(1)), (6, Some(0))]);
+        pads.set_player(ids[0], Some(1));
+        assert_eq!(pads.new_players(), []);
+        pads.connect(&7, Info::default());
+        assert_eq!(pads.new_players(), [(7, Some(2))]);
+        pads.set_player(ids[1], None);
+        assert_eq!(pads.new_players(), [(6, None)]);
+    }
+
+    #[test]
+    fn fingers_come_and_go() {
+        let mut pads = Pads::<u32>::default();
+        pads.connect(&7, Info::default());
+        pads.take();
+        let mut pad = Pad::default();
+        pad.touch(0, 1, Some(Finger { x: 0.5, y: 2.0, pressure: 1.0 }));
+        let at = Finger { x: 0.5, y: 1.0, pressure: 1.0 };
+        let mut kinds = |pad| {
+            pads.update(&7, pad);
+            pads.take().into_iter().map(|event| event.kind).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(pad), [EventKind::Touched { touchpad: 0, finger: 1, at }]);
+        assert_eq!(kinds(pad), []);
+        assert_eq!(kinds(Pad::default()), [EventKind::Lifted { touchpad: 0, finger: 1 }]);
     }
 
     /// Triggers stay in `[0, 1]`, sticks in `[-1, 1]`.

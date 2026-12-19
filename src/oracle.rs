@@ -4,6 +4,8 @@ use crate::Button;
 #[cfg(target_os = "macos")]
 use crate::devices::{PadType, UsbId};
 #[cfg(target_os = "macos")]
+use crate::gamepad::Info;
+#[cfg(target_os = "macos")]
 use crate::mapping::guid::Guid;
 use crate::mapping::guid::crc16;
 use crate::mapping::{Input, Mapping};
@@ -143,6 +145,13 @@ pub struct About {
     pub id: UsbId,
     pub pad_type: String,
     pub name: String,
+}
+
+#[cfg(target_os = "macos")]
+impl About {
+    pub fn of(info: &Info) -> About {
+        About { guid: info.guid, id: (info.vendor, info.product), pad_type: type_name(info.pad_type), name: info.name.clone() }
+    }
 }
 
 /// SDL's word for a type.

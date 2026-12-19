@@ -1,8 +1,10 @@
 //! The PlayStation 4's and 5's controllers, and the many made like them: pads, arcade sticks and guitars.
 
+use super::controller::Heard;
 use super::{Controller, Gone, Kind, QUIET, address, bytes, crc32, dpad, press, stick, sticks};
 use crate::devices::{PadType, UsbId};
 use crate::devices::ids::*;
+use crate::gamepad::{Ask, Info};
 use crate::pads::Pad;
 use crate::{Axis, Button};
 use std::time::Duration;
@@ -170,7 +172,7 @@ impl Clock {
 }
 
 fn dualshock_4(controller: &mut Controller) -> Result<(), Gone> {
-    let (id, bluetooth) = (controller.info.id, controller.info.bluetooth);
+    let (id, bluetooth) = (controller.listed.id, controller.listed.bluetooth);
     let sony = id.0 == VENDOR_SONY;
     let says = if sony { Some(SONYS) } else { Parts::ask(controller, 0x27) };
     if controller.pad_type != PadType::Ps4 && says.is_none() {
@@ -188,21 +190,23 @@ fn dualshock_4(controller: &mut Controller) -> Result<(), Gone> {
     };
     let whole_reports = !bluetooth || !sony || matches!(controller.read(FIRST)?.as_deref(), Some([0x11..=0x19, ..]));
     let mut reports = DualShock4 { whole_reports, clock: nacons_dongle.then(Clock::default), guitar: parts.guitar, trust: 0 };
-    controller.found(asked);
+    let info = controller.info();
+    controller.found(Info { serial: asked.or(info.serial.clone()), ..info });
     if !dongle {
         controller.holds(Pad::default());
     }
     loop {
-        if let Some(player) = controller.new_player().filter(|_| is_lit) {
-            // (If it has gone, the next read says so.)
-            let _ = controller.write(&dualshock_4s_light(player, sony, bluetooth));
-        }
-        match controller.hear(QUIET, |report| reports.held(report))? {
-            Some(pad) => controller.holds(pad),
-            None if dongle => controller.away(),
-            None if bluetooth && reports.whole_reports => nudge(controller, [0x11, 0xc0]),
+        match controller.attend(QUIET, |report| reports.held(report))? {
+            Heard::Said(pad) => controller.holds(pad),
+            Heard::Asked(_, Ask::Player(Some(player))) if is_lit => {
+                // (If it has gone, the next read says so.)
+                let _ = controller.write(&dualshock_4s_light(player, sony, bluetooth));
+            }
+            Heard::Asked(..) => {}
+            Heard::Nothing if dongle => controller.away(),
+            Heard::Nothing if bluetooth && reports.whole_reports => nudge(controller, [0x11, 0xc0]),
             // (One without whole reports may just have nothing new: the 8BitDo Zero 2 says only what changes.)
-            None => {}
+            Heard::Nothing => {}
         }
     }
 }
@@ -267,7 +271,7 @@ impl DualShock4 {
 }
 
 fn dualsense(controller: &mut Controller) -> Result<(), Gone> {
-    let (id, bluetooth) = (controller.info.id, controller.info.bluetooth);
+    let (id, bluetooth) = (controller.listed.id, controller.listed.bluetooth);
     let sony = id.0 == VENDOR_SONY;
     let says = if sony { Some(SONYS) } else { Parts::ask(controller, 0x28) };
     if controller.pad_type != PadType::Ps5 && says.is_none() {
@@ -290,7 +294,8 @@ fn dualsense(controller: &mut Controller) -> Result<(), Gone> {
         guitar: parts.guitar,
         shown: !bluetooth || !sony,
     };
-    controller.found(asked);
+    let info = controller.info();
+    controller.found(Info { serial: asked.or(info.serial.clone()), ..info });
     // Without whole reports, it can't be asked over Bluetooth if it is there: that would switch it to them.
     let shows = |whole_reports: bool| !dongle && (!bluetooth || whole_reports);
     if shows(whole_reports) {
@@ -299,25 +304,27 @@ fn dualsense(controller: &mut Controller) -> Result<(), Gone> {
     // Whose it is, if its lights are still to be told, and whether they listen.
     let (mut player, mut is_reset) = (None, !bluetooth);
     loop {
-        if let Some(new) = controller.new_player().filter(|_| lights != 0) {
-            player = Some(new);
-            if bluetooth && !reports.whole_reports {
-                // (One that has been on for a while listens already, and another maker's may never have whole reports.)
-                let _ = controller.write(&dualsenses_lights(0, new, bluetooth));
-                let _ = controller.write(&dualsenses_lights(lights, new, bluetooth));
-            }
-        }
         if reports.shown && (!bluetooth || reports.whole_reports) && let Some(player) = player.take() {
             if !std::mem::replace(&mut is_reset, true) {
                 let _ = controller.write(&dualsenses_lights(RESET & lights << 1, player, bluetooth));
             }
             let _ = controller.write(&dualsenses_lights(lights, player, bluetooth));
         }
-        match controller.hear(QUIET, |report| reports.held(report))? {
-            Some(pad) => controller.holds(pad),
-            None if !shows(reports.whole_reports) => controller.away(),
-            None if bluetooth => nudge(controller, [0x31, 0x02]),
-            None => {}
+        match controller.attend(QUIET, |report| reports.held(report))? {
+            Heard::Said(pad) => controller.holds(pad),
+            Heard::Asked(_, Ask::Player(Some(new))) if lights != 0 => {
+                player = Some(new);
+                if bluetooth && !reports.whole_reports {
+                    // (One that has been on for a while listens already, and another maker's may never have whole
+                    // reports.)
+                    let _ = controller.write(&dualsenses_lights(0, new, bluetooth));
+                    let _ = controller.write(&dualsenses_lights(lights, new, bluetooth));
+                }
+            }
+            Heard::Asked(..) => {}
+            Heard::Nothing if !shows(reports.whole_reports) => controller.away(),
+            Heard::Nothing if bluetooth => nudge(controller, [0x31, 0x02]),
+            Heard::Nothing => {}
         }
     }
 }
@@ -380,12 +387,12 @@ impl DualSense {
 mod tests {
     use super::super::controller::bench::{Bench, Script};
     use super::super::tests::buttons;
-    use super::super::Info;
+    use super::super::Listed;
     use super::*;
 
     fn bench(id: UsbId, bluetooth: bool, features: &[Vec<u8>], first: &[Vec<u8>]) -> Bench {
         let features = features.iter().map(|report| (report[0], report.clone())).collect();
-        Bench::new(Info { id, bluetooth, ..Info::default() }, Script { features, ..Script::default() }, first)
+        Bench::new(Listed { id, bluetooth, ..Listed::default() }, Script { features, ..Script::default() }, first)
     }
 
     /// A report of `length` bytes that are 0 but for those given, with the sticks and the d-pad at rest.
@@ -464,12 +471,12 @@ mod tests {
     fn a_dualsense_is_lit() {
         let changes = |bench: &mut Bench, at: usize| std::mem::take(&mut bench.written).iter().map(|report| report[at]).collect::<Vec<_>>();
         let mut wired = bench(DS5, false, &[], &[]);
-        wired.is_players(1);
+        wired.asks(Ask::Player(Some(1)));
         wired.says(&report(1, 64, 1, 7, &[]));
         assert_eq!(changes(&mut wired, 2), [COLOR | FIVE]);
 
         let mut wireless = bench(DS5, true, &[], &[]);
-        wireless.is_players(1);
+        wireless.asks(Ask::Player(Some(1)));
         wireless.says(&report(1, 10, 1, 4, &[]));
         assert_eq!(changes(&mut wireless, 4), [0, COLOR | FIVE]);
         let [low, middle, high, highest] = SHOWN.to_le_bytes();
@@ -478,7 +485,7 @@ mod tests {
         let whole = sent(report(0x31, 78, 2, 7, &[(27, low), (28, middle), (29, high), (30, highest)]));
         wireless.says(&whole);
         assert_eq!(changes(&mut wireless, 4), [RESET, COLOR | FIVE]);
-        wireless.is_players(0);
+        wireless.asks(Ask::Player(Some(0)));
         wireless.says(&whole);
         assert_eq!(changes(&mut wireless, 4), [COLOR | FIVE]);
     }
@@ -501,8 +508,8 @@ mod tests {
     #[test]
     fn another_makers_says_what_it_is() {
         let id = (VENDOR_HORI, 0xffff);
-        assert!((DUALSENSE.may_be)(&Info { id, ..Info::default() }, PadType::Standard));
-        assert!(!(DUALSENSE.may_be)(&Info { id, ..Info::default() }, PadType::SwitchPro));
+        assert!((DUALSENSE.may_be)(&Listed { id, ..Listed::default() }, PadType::Standard));
+        assert!(!(DUALSENSE.may_be)(&Listed { id, ..Listed::default() }, PadType::SwitchPro));
         assert!(bench(id, false, &[], &[]).found.is_none());
 
         let mut answer = vec![0; 48];

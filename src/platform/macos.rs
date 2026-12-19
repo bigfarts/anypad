@@ -8,13 +8,13 @@ mod iokit;
 #[rustfmt::skip]
 mod mappings;
 
-use crate::drivers::hid::{Device, Info};
+use crate::drivers::hid::{Device, Listed};
 use crate::devices::ids::*;
-use crate::drivers::reader::Reader;
+use crate::drivers::reader::{Bell, Reader};
 use crate::Error;
 use crate::drivers::usb::{self, Commands};
 use nusb::DeviceInfo;
-use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFRunLoop, CFRunLoopMode, CFRunLoopRunResult, CFString, kCFRunLoopDefaultMode};
+use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFRunLoop, CFRunLoopMode, CFRunLoopRunResult, CFRunLoopSource, CFRunLoopSourceContext, CFString, kCFRunLoopDefaultMode};
 use objc2_io_kit::{
     IOHIDDevice, IOHIDManager, IOHIDReportType, IOObjectConformsTo, IOObjectRelease, IOObjectRetain, IORegistryEntrySearchCFProperty, IOReturn,
     IOServiceGetBusyState, IOServiceGetMatchingService, io_service_t, kIORegistryIterateParents, kIORegistryIterateRecursively, kIOReturnSuccess,
@@ -84,7 +84,7 @@ fn number(device: &IOHIDDevice, name: &'static str) -> Option<i64> {
     device.property(&CFString::from_static_str(name))?.downcast::<CFNumber>().ok()?.as_i64()
 }
 
-fn info(device: &IOHIDDevice) -> Info {
+fn info(device: &IOHIDDevice) -> Listed {
     let property = |name| device.property(&CFString::from_static_str(name));
     let number = |name| number(device, name).unwrap_or(0) as u16;
     let text = |name| property(name).and_then(|value| value.downcast::<CFString>().ok()).map(|text| text.to_string()).unwrap_or_default();
@@ -96,7 +96,7 @@ fn info(device: &IOHIDDevice) -> Info {
     }
     // ("Bluetooth", and "Bluetooth Low Energy" with and without its spaces.)
     let bluetooth = text("Transport").starts_with("Bluetooth");
-    Info {
+    Listed {
         id,
         version,
         bluetooth,
@@ -109,7 +109,7 @@ fn info(device: &IOHIDDevice) -> Info {
         maker: text("Manufacturer"),
         product: text("Product"),
         serial: text("SerialNumber"),
-        ..Info::default()
+        ..Listed::default()
     }
 }
 
@@ -183,7 +183,7 @@ struct Opened {
     device: CFRetained<IOHIDDevice>,
     /// Its interface for commands, once it has been sent one.
     commands: Option<Commands>,
-    run_loop: CFRetained<CFRunLoop>,
+    ringer: Arc<Ringer>,
     inbox: Box<Inbox>,
     /// Where IOKit puts each report before it hands it over.
     buffer: Box<[Cell<u8>]>,
@@ -196,6 +196,43 @@ struct Inbox {
     gone: Cell<bool>,
 }
 
+/// What ends a wait in a thread's run loop: something for it to do, which is nothing.
+struct Ringer {
+    source: CFRetained<CFRunLoopSource>,
+    run_loop: CFRetained<CFRunLoop>,
+}
+
+// SAFETY: a run loop and what it has to do may be told of from any thread, which is all this is used for there.
+unsafe impl Send for Ringer {}
+unsafe impl Sync for Ringer {}
+
+impl Ringer {
+    fn new(run_loop: CFRetained<CFRunLoop>) -> io::Result<Ringer> {
+        unsafe extern "C-unwind" fn nothing(_: *mut c_void) {}
+        let mut context = CFRunLoopSourceContext {
+            version: 0,
+            info: null_mut(),
+            retain: None,
+            release: None,
+            copyDescription: None,
+            equal: None,
+            hash: None,
+            schedule: None,
+            cancel: None,
+            perform: Some(nothing),
+        };
+        // SAFETY: the context is copied, and refers to nothing.
+        let source = unsafe { CFRunLoopSource::new(None, 0, &mut context) }.ok_or(io::ErrorKind::OutOfMemory)?;
+        run_loop.add_source(Some(&source), Some(mode()));
+        Ok(Ringer { source, run_loop })
+    }
+
+    fn ring(&self) {
+        self.source.signal();
+        self.run_loop.wake_up();
+    }
+}
+
 impl Opened {
     fn new(service: Service) -> io::Result<Opened> {
         let run_loop = CFRunLoop::current().ok_or(io::ErrorKind::Unsupported)?;
@@ -203,7 +240,7 @@ impl Opened {
         check(device.open(0))?;
         let size = number(&device, "MaxInputReportSize").unwrap_or(0);
         let buffer = vec![Cell::new(0); usize::try_from(size).unwrap_or(0).max(64)].into_boxed_slice();
-        let opened = Opened { device, commands: None, run_loop, inbox: Box::default(), buffer };
+        let opened = Opened { device, commands: None, ringer: Arc::new(Ringer::new(run_loop)?), inbox: Box::default(), buffer };
         opened.listen(true);
         Ok(opened)
     }
@@ -226,9 +263,9 @@ impl Opened {
             self.device.register_input_report_callback(buffer, self.buffer.len() as isize, if on { Some(reported) } else { None }, inbox);
             self.device.register_removal_callback(if on { Some(removed) } else { None }, inbox);
             if on {
-                self.device.schedule_with_run_loop(&self.run_loop, mode());
+                self.device.schedule_with_run_loop(&self.ringer.run_loop, mode());
             } else {
-                self.device.unschedule_from_run_loop(&self.run_loop, mode());
+                self.device.unschedule_from_run_loop(&self.ringer.run_loop, mode());
             }
         }
     }
@@ -238,6 +275,7 @@ impl Drop for Opened {
     fn drop(&mut self) {
         self.listen(false);
         self.device.close(0);
+        self.ringer.source.invalidate();
     }
 }
 
@@ -271,10 +309,16 @@ impl Device for Opened {
             if empty && (self.inbox.gone.get() || ran == CFRunLoopRunResult::Finished) {
                 return Err(io::ErrorKind::NotConnected.into());
             }
-            if empty && left.is_zero() {
+            // (If it has done something and there is no report, that was the bell.)
+            if empty && (left.is_zero() || ran == CFRunLoopRunResult::HandledSource) {
                 return Ok(None);
             }
         }
+    }
+
+    fn bell(&self) -> Bell {
+        let ringer = self.ringer.clone();
+        Arc::new(move || ringer.ring())
     }
 
     fn write(&mut self, report: &[u8]) -> io::Result<()> {

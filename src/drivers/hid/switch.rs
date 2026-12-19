@@ -1,15 +1,17 @@
 //! The Switch's controllers, the old consoles' controllers made for it, and the many made like them.
 
-use super::{Controller, Gone, Info, Kind, STICKS, TRIGGERS, address, bytes, dpad, press, stick, sticks, trigger_buttons, twelves};
+use super::controller::{EVER, Heard};
+use super::{Controller, Gone, Listed, Kind, STICKS, TRIGGERS, address, bytes, dpad, press, stick, sticks, trigger_buttons, twelves};
 use crate::devices::{self, PadType, lists};
 use crate::devices::ids::*;
+use crate::gamepad::{Ask, Connection, Info, Sensed, Sensor, SensorInfo};
 use crate::pads::Pad;
 use crate::{Axis, Button};
 use std::time::Duration;
 
 pub(super) const SWITCH: Kind = Kind { may_be, run };
 
-fn may_be(info: &Info, pad_type: PadType) -> bool {
+fn may_be(info: &Listed, pad_type: PadType) -> bool {
     match info.id {
         // (The Switch 2's speaks another protocol.)
         (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH2_PRO) => false,
@@ -83,6 +85,65 @@ impl Half {
     }
 }
 
+/// How each half feels what it feels as a part of the pair, or held on its side.
+impl Half {
+    /// What one feels held on its side: it is turned as it is.
+    pub fn felt_sideways(self, sensed: Sensed) -> Sensed {
+        let [x, y, z] = sensed.felt;
+        Sensed { felt: match self { Half::Left => [z, y, -x], Half::Right => [-z, y, x] }, ..sensed }
+    }
+
+    /// What one feels as a part of a pair, which has sensors for each half. Those of the whole are the right one's.
+    pub fn felt_of_two(self, sensed: Sensed) -> Vec<Sensed> {
+        let own = Sensed { sensor: self.sensor(sensed.sensor), ..sensed };
+        if self == Half::Left { vec![own] } else { vec![sensed, own] }
+    }
+
+    /// Which of a pair's sensors one of its own is.
+    fn sensor(self, sensor: Sensor) -> Sensor {
+        match (self, sensor) {
+            (Half::Left, Sensor::Accelerometer) => Sensor::LeftAccelerometer,
+            (Half::Left, Sensor::Gyroscope) => Sensor::LeftGyroscope,
+            (Half::Right, Sensor::Accelerometer) => Sensor::RightAccelerometer,
+            (Half::Right, Sensor::Gyroscope) => Sensor::RightGyroscope,
+            (_, sensor) => sensor,
+        }
+    }
+
+    /// What one is that is a gamepad by itself, by what it is as a half.
+    pub fn alone(self, info: &Info) -> Info {
+        use Button::*;
+        let own = match self {
+            Half::Left => [LeftPaddle1, LeftPaddle2],
+            Half::Right => [RightPaddle1, RightPaddle2],
+        };
+        let shared = [South, East, West, North, Guide, Start, LeftStick, LeftShoulder, RightShoulder];
+        let mut buttons = [&shared[..], &own].concat();
+        buttons.extend(info.buttons.iter().filter(|button| **button == Misc2));
+        Info { buttons, axes: vec![Axis::LeftX, Axis::LeftY], ..info.clone() }
+    }
+
+    /// What two are together.
+    pub fn both(left: &Info, right: &Info) -> Info {
+        let of = |half: Half, info: &Info| info.sensors.iter().map(|about| SensorInfo { sensor: half.sensor(about.sensor), ..*about }).collect::<Vec<_>>();
+        let bluetooth = [left, right].iter().any(|info| info.connection == Connection::Wireless);
+        let second = matches!(left.product, PRODUCT_NINTENDO_SWITCH2_JOYCON_LEFT);
+        let product = if second { PRODUCT_NINTENDO_SWITCH2_JOYCON_PAIR } else { PRODUCT_NINTENDO_SWITCH_JOYCON_PAIR };
+        let listed = Listed { id: (VENDOR_NINTENDO, product), bluetooth, maker: "Nintendo".into(), product: "Switch Joy-Con (L/R)".into(), ..Listed::default() };
+        let serials: Vec<&str> = [left, right].into_iter().filter_map(|info| info.serial.as_deref()).collect();
+        Info {
+            buttons: [&left.buttons[..], &right.buttons].concat(),
+            axes: [&left.axes[..], &right.axes].concat(),
+            sensors: [right.sensors.clone(), of(Half::Left, left), of(Half::Right, right)].concat(),
+            serial: (!serials.is_empty()).then(|| serials.join(",")),
+            rumble: left.rumble || right.rumble,
+            light: right.light,
+            player_light: left.player_light || right.player_light,
+            ..listed.info(PadType::JoyConPair)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Model {
     Pro,
@@ -99,7 +160,7 @@ enum Model {
 
 impl Model {
     /// What it is by the number it says, if it says one.
-    fn of(info: &Info, said: Option<u8>) -> Model {
+    fn of(info: &Listed, said: Option<u8>) -> Model {
         match (said.unwrap_or(0), info.id) {
             // (The grip says so for a side with none in it.)
             (0, (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP)) if said.is_some() => {
@@ -219,7 +280,7 @@ const LIGHTS: u8 = 0x30;
 const USE_USB: [u8; 2] = [0x80, 4];
 
 fn run(controller: &mut Controller) -> Result<(), Gone> {
-    let id = controller.info.id;
+    let id = controller.listed.id;
     let input_only = devices::kind(id) == devices::Kind::SwitchInputOnly;
     let (mut serial, mut simple, mut count) = (None, false, 0);
     let mut reports = Reports {
@@ -236,7 +297,8 @@ fn run(controller: &mut Controller) -> Result<(), Gone> {
             reports.model = found.model;
         }
     }
-    controller.found_half(serial, if let Model::JoyCon(half) = reports.model { Some(half) } else { None });
+    let info = controller.info();
+    controller.found_half(Info { serial: serial.or(info.serial.clone()), ..info }, if let Model::JoyCon(half) = reports.model { Some(half) } else { None });
     controller.holds(Pad::default());
     let _changed = simple.then(|| controller.changed());
     let gone = read(controller, &mut reports, &mut count);
@@ -248,25 +310,25 @@ fn run(controller: &mut Controller) -> Result<(), Gone> {
 }
 
 fn read(controller: &mut Controller, reports: &mut Reports, count: &mut u8) -> Result<(), Gone> {
-    let (id, bluetooth, input_only) = (controller.info.id, controller.info.bluetooth, reports.input_only);
+    let (id, bluetooth, input_only) = (controller.listed.id, controller.listed.bluetooth, reports.input_only);
     loop {
-        if !input_only && let Some(player) = controller.new_player() {
-            Talk::to(controller, count).command(LIGHTS, &[lights(player)]);
-        }
         // How long it may say nothing at all. (With simple reports it says only what changes.)
         let quiet = match (bluetooth, reports.whole) {
-            _ if input_only => Duration::MAX,
+            _ if input_only => EVER,
             (true, true) => Duration::from_secs(3),
-            (true, false) => Duration::MAX,
-            (false, _) if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) => Duration::MAX,
+            (true, false) => EVER,
+            (false, _) if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) => EVER,
             (false, _) => Duration::from_millis(100),
         };
-        match controller.hear(quiet, |report| Some(reports.held(report)))? {
-            Some(Some(pad)) => controller.holds(pad),
-            Some(None) => {}
-            None if bluetooth => controller.away(),
+        match controller.attend(quiet, |report| Some(reports.held(report)))? {
+            Heard::Said(Some(pad)) => controller.holds(pad),
+            Heard::Asked(_, Ask::Player(Some(player))) if !input_only => {
+                Talk::to(controller, count).command(LIGHTS, &[lights(player)]);
+            }
+            Heard::Said(None) | Heard::Asked(..) => {}
+            Heard::Nothing if bluetooth => controller.away(),
             // (Steam may have stopped it.)
-            None => drop(send(controller, &USE_USB)),
+            Heard::Nothing => drop(send(controller, &USE_USB)),
         }
     }
 }
@@ -283,7 +345,7 @@ struct Found {
 }
 
 fn set_up(controller: &mut Controller) -> Option<Found> {
-    let info = controller.info.clone();
+    let info = controller.listed.clone();
     let mut count = 0;
     let mut talk = Talk::to(controller, &mut count);
     let who = talk.who();
@@ -321,7 +383,7 @@ struct Talk<'a, 'b> {
 
 impl<'a, 'b> Talk<'a, 'b> {
     fn to(controller: &'a mut Controller<'b>, count: &'a mut u8) -> Talk<'a, 'b> {
-        let id = controller.info.id;
+        let id = controller.listed.id;
         Talk {
             controller,
             tries: if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) { 20 } else { 5 },
@@ -382,7 +444,7 @@ impl<'a, 'b> Talk<'a, 'b> {
 
     /// The number of what it is, and its address.
     fn who(&mut self) -> Option<(u8, [u8; 6])> {
-        if self.controller.info.bluetooth {
+        if self.controller.listed.bluetooth {
             let answer = self.command(WHO, &[])?;
             Some((*answer.get(17)?, bytes(&answer, 19)?))
         } else {
@@ -431,7 +493,7 @@ impl<'a, 'b> Talk<'a, 'b> {
 /// Send a command, which is as long as every other.
 fn send(controller: &mut Controller, command: &[u8]) -> std::io::Result<()> {
     let mut report = command.to_vec();
-    report.resize(if controller.info.bluetooth { 49 } else { 64 }, 0);
+    report.resize(if controller.listed.bluetooth { 49 } else { 64 }, 0);
     controller.write(&report)
 }
 
@@ -550,8 +612,8 @@ pub(super) mod tests {
     use super::super::tests::buttons;
     use super::*;
 
-    fn pro() -> Info {
-        Info { id: (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_PRO), bluetooth: true, ..Info::default() }
+    fn pro() -> Listed {
+        Listed { id: (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_PRO), bluetooth: true, ..Listed::default() }
     }
 
     /// The answers of a controller that says it is a `model`, whose sticks go 1000 each way from 2000.
@@ -618,7 +680,7 @@ pub(super) mod tests {
     fn it_is_lit_and_put_back() {
         let mut bench = Bench::new(pro(), Script { answers: answers(3), ..Script::default() }, &[]);
         bench.written.clear();
-        bench.is_players(2);
+        bench.asks(Ask::Player(Some(2)));
         bench.says(&whole([0; 3], [2000; 4]));
         bench.wait(Duration::from_secs(1));
         let lights: Vec<_> = bench.written.drain(..).map(|said| [said[10], said[11]]).collect();

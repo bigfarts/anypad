@@ -6,7 +6,7 @@
 use super::mappings::DIRECT_INPUT;
 use super::{direct_input, xinput};
 use crate::devices::{self, System};
-use crate::drivers::hid::Info;
+use crate::drivers::hid::Listed;
 use crate::devices::ids::*;
 use crate::mapping::Mapping;
 use crate::oracle::{Dice, Differ, Oracle, named, needs, state};
@@ -37,7 +37,7 @@ const PATH: &str = r"\\?\hid#vid_1234&pid_5678#6&1&0&0000#{4d1e55b2-f16f-11cf-88
 
 /// A joystick, and each thing it has: what it is, and where.
 struct Made {
-    info: Info,
+    info: Listed,
     has: Vec<(&'static str, i64)>,
 }
 
@@ -54,7 +54,7 @@ impl Made {
     fn of(mapping: &Mapping, dice: &mut Dice) -> Made {
         let (id, [buttons, axes, hats]) = (mapping.id.info(), needs(mapping));
         let product = mapping.crc.map_or("A Pad".into(), named);
-        let info = Info { id: (id.vendor, id.product), product, ..Info::default() };
+        let info = Listed { id: (id.vendor, id.product), product, ..Listed::default() };
         let has = (0..axes).map(|at| *AXES.get(at).unwrap_or(&"s")).chain(std::iter::repeat_n("b", buttons)).chain(std::iter::repeat_n("p", hats));
         let has: Vec<_> = has.collect();
         Made { info, has: has.into_iter().map(|what| (what, somewhere(what, dice))).collect() }

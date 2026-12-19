@@ -9,6 +9,7 @@ use crate::mapping::guid::{Guid, bus, crc16};
 use crate::devices::ids::*;
 use crate::mapping::{Input, Mapping, Output, Span};
 use crate::mapping::numbered::{HIGH, Numbered};
+use crate::gamepad::Info;
 use crate::pads::Pad;
 use crate::{Axis, Button};
 use mappings::GAME_CONTROLLER;
@@ -28,8 +29,6 @@ pub struct Reading {
     axes: Vec<Retained<GCControllerElement>>,
     buttons: Vec<Retained<GCControllerButtonInput>>,
     numbered: Numbered,
-    /// Whose it has been said to be.
-    player: Option<u8>,
 }
 
 impl Reading {
@@ -57,7 +56,6 @@ impl Reading {
             axes: layout.axes.iter().filter_map(get).collect(),
             buttons: layout.buttons.iter().filter_map(|name| get(name)?.downcast().ok()).collect(),
             numbered: layout.numbered(),
-            player: None,
         };
         Some((reading, layout))
     }
@@ -77,13 +75,11 @@ impl Reading {
     }
 
     /// Have the controller this is of show whose it is, from 0, if it has lights for that.
-    pub fn show(&mut self, controller: &GCController, player: u8) {
-        if self.player.replace(player) != Some(player) {
-            // (The framework has no more than four.)
-            let player = if player < 4 { GCControllerPlayerIndex(player.into()) } else { GCControllerPlayerIndex::IndexUnset };
-            // SAFETY: a property of a controller the framework listed, on the main thread.
-            unsafe { controller.setPlayerIndex(player) };
-        }
+    pub fn show(&self, controller: &GCController, player: Option<u8>) {
+        // (The framework has no more than four.)
+        let player = player.filter(|player| *player < 4).map_or(GCControllerPlayerIndex::IndexUnset, |player| GCControllerPlayerIndex(player.into()));
+        // SAFETY: a property of a controller the framework listed, on the main thread.
+        unsafe { controller.setPlayerIndex(player) };
     }
 }
 
@@ -120,10 +116,10 @@ pub struct Layout {
     pub axes: Vec<String>,
     pub buttons: Vec<String>,
     pub id: UsbId,
+    pub guid: Guid,
     pub mapping: Mapping,
     #[cfg_attr(ios, allow(dead_code))]
     pub model: Model,
-    #[cfg_attr(ios, allow(dead_code))]
     pub name: String,
 }
 
@@ -192,7 +188,12 @@ impl Layout {
         let has = axes.iter().chain(&buttons).fold(crc16(0, tidy(name).as_bytes()), |crc, element| crc16(crc, element.as_bytes()));
         let guid = Guid::new(bus::BLUETOOTH, (id.0, id.1, has), None, Some(name), b'm', 4);
         let mapping = Mapping::find(own.iter().chain(GAME_CONTROLLER), guid).cloned().unwrap_or_else(|| mapping(guid, model, category, &axes, &buttons));
-        Some(Layout { axes, buttons, id, mapping, model, name: name.into() })
+        Some(Layout { axes, buttons, id, guid, mapping, model, name: tidy(name) })
+    }
+
+    /// What the controller is.
+    pub fn info(&self) -> Info {
+        Info::mapped(&self.name, self.id, 0, self.guid, &self.mapping)
     }
 
     pub fn numbered(&self) -> Numbered {

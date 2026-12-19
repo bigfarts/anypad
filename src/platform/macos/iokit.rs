@@ -2,33 +2,37 @@
 //! numbered here as they are for the mappings.
 
 use super::mappings::IOKIT;
-use super::{LOOKS, Opened, game_controller, number};
+use super::{Opened, game_controller, number};
 use crate::devices::{self, Kind};
 use crate::drivers::roster::Twins;
 use crate::mapping::guid::{Guid, bus};
-use crate::drivers::hid::{Device, Info, Otherwise, is_joystick};
+use crate::drivers::hid::{Device, LONGEST, Listed, Otherwise, is_joystick};
 use crate::devices::ids::*;
 use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::mapping::numbered::{HIGH, LOW, Numbered};
-use crate::drivers::reader::{Line, News, Reader};
+use crate::drivers::reader::{Asked, Line, News, Reader};
 use crate::drivers::steam::Labels;
+use crate::gamepad::Info;
 use objc2_core_foundation::{CFArray, CFRetained};
 use objc2_io_kit::{IOHIDDevice, IOHIDElement, IOHIDElementType, kIOReturnSuccess};
 use std::collections::HashSet;
 use std::io;
 use std::ptr::NonNull;
+use std::time::Instant;
 
 /// How to read a device just found that turns out to be none of the drivers', if it is a gamepad.
-pub(super) fn otherwise(reader: &Reader, device: &IOHIDDevice, info: &Info) -> Option<Otherwise<Opened>> {
+pub(super) fn otherwise(reader: &Reader, device: &IOHIDDevice, info: &Listed) -> Option<Otherwise<Opened>> {
     let first = (number(device, "PrimaryUsagePage")? as u16, number(device, "PrimaryUsage")? as u16);
-    let (mapping, slot) = mapping(reader, info, first)?;
+    let (guid, mapping, slot) = mapping(reader, info, first)?;
     // (The framework has some of these, and the 360Controller driver's are its own.)
     if !info.driver_360 && game_controller::reads(device) {
         return None;
     }
     let (id, mut labels) = (info.id, Labels::of(&reader.steam));
+    let serial = (!info.serial.is_empty()).then(|| info.serial.clone());
+    let about = Info { serial, ..Info::mapped(&info.name(), id, info.version, guid, &mapping) };
     Some(Box::new(move |mut device: Opened, line: &Line| {
-        line.tell(0, News::BySystem { twins: Twins::OfId(id) });
+        line.tell(0, News::BySystem { info: about.into(), twins: Twins::OfId(id) });
         if let Err(why) = read(&mut device, id == NACON_UNLIMITED, &mapping, || labels.now(|| slot), line, id) {
             log::debug!("gamepad: a joystick is gone: {why}");
         }
@@ -38,8 +42,8 @@ pub(super) fn otherwise(reader: &Reader, device: &IOHIDDevice, info: &Info) -> O
 /// Its axes say how far they are from their ends, and which end by their sign.
 pub(super) const NACON_UNLIMITED: devices::UsbId = (VENDOR_NACON_ALT, PRODUCT_NACON_REVOLUTION_X_UNLIMITED_BT);
 
-/// The mapping for a device that is first of all a joystick, and which of Steam's own it is.
-pub(super) fn mapping(reader: &Reader, info: &Info, first: (u16, u16)) -> Option<(Mapping, Option<u32>)> {
+/// The id and the mapping of a device that is first of all a joystick, and which of Steam's own it is.
+pub(super) fn mapping(reader: &Reader, info: &Listed, first: (u16, u16)) -> Option<(Guid, Mapping, Option<u32>)> {
     // (Xbox's newer ones say nothing this way.)
     if !is_joystick(first) || (devices::kind(info.id) == Kind::XboxOne && !info.driver_360) {
         return None;
@@ -52,7 +56,7 @@ pub(super) fn mapping(reader: &Reader, info: &Info, first: (u16, u16)) -> Option
     // ("GamePad-1" is the first.)
     let is_steams = info.id == (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRED_CONTROLLER);
     let slot = info.product.strip_prefix("GamePad-").filter(|_| is_steams).and_then(|number| number.parse::<u32>().ok()?.checked_sub(1));
-    Some((mapping.clone(), slot))
+    Some((guid, mapping.clone(), slot))
 }
 
 /// Read it till it is gone, or not wanted.
@@ -64,11 +68,13 @@ fn read(device: &mut Opened, unlimited: bool, mapping: &Mapping, mut by_label: i
     elements.turn_axes(&mut numbered, unlimited, |element| value(&device.device, element));
     let mut held = numbered.pad();
     line.tell(0, News::Holds(held));
+    let mut asked = Asked::default();
     while line.wanted() {
-        numbered.by_label = by_label();
-        if device.read(LOOKS)?.is_none() {
+        while asked.next(line, Instant::now()).is_some() {}
+        if device.read(LONGEST)?.is_none() {
             continue;
         }
+        numbered.by_label = by_label();
         elements.turn_axes(&mut numbered, unlimited, |element| value(&device.device, element));
         elements.press(&mut numbered, |element| value(&device.device, element));
         if held != numbered.pad() {

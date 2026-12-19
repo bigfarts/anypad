@@ -3,9 +3,9 @@
 //! beside it, an interface that takes [`Commands`].
 
 use crate::devices::UsbId;
-use super::hid::{Device, Info, pad_type_by_interface};
+use super::hid::{Device, Listed, pad_type_by_interface};
 use crate::devices::ids::*;
-use super::reader::Reader;
+use super::reader::{Bell, Reader};
 use futures_core::Stream;
 use nusb::descriptors::TransferType;
 use nusb::hotplug::HotplugEvent;
@@ -25,7 +25,7 @@ const LOOKS: Duration = Duration::from_secs(1);
 /// How long a device may take for what it is sent.
 const SENT: Duration = Duration::from_secs(1);
 
-/// How long an interface may be busy. (A controller's thread lets go of one within half that after nobody wants it.)
+/// How long an interface may be busy: whoever had it before may still be about to let go of it.
 const BUSY: Duration = Duration::from_secs(1);
 
 /// The class of HID interfaces.
@@ -103,7 +103,7 @@ fn attach(reader: &Reader, found: &DeviceInfo) -> Result<(), nusb::Error> {
     let text = |text: Option<&str>| text.unwrap_or_default().to_string();
     for interface in configuration.interfaces() {
         let (number, about) = (interface.interface_number(), interface.first_alt_setting());
-        let info = Info {
+        let info = Listed {
             id: (found.vendor_id(), found.product_id()),
             version: found.device_version(),
             interface: Some(number),
@@ -111,7 +111,7 @@ fn attach(reader: &Reader, found: &DeviceInfo) -> Result<(), nusb::Error> {
             maker: text(found.manufacturer_string()),
             product: text(found.product_string()),
             serial: text(found.serial_number()),
-            ..Info::default()
+            ..Listed::default()
         };
         let (device, id) = (device.clone(), info.id);
         reader.attach(info, move || Opened::new(device, number, id), None);
@@ -123,6 +123,8 @@ fn attach(reader: &Reader, found: &DeviceInfo) -> Result<(), nusb::Error> {
 struct Opened {
     input: Endpoint<Interrupt, In>,
     output: Option<Endpoint<Interrupt, Out>>,
+    /// Wakes the thread that reads it.
+    wake: Arc<Unpark>,
     /// Whether it is a HID interface, whose reports have a number only if it numbers them.
     hid: bool,
     /// (The last to go: the driver can have it back when the others have let go.)
@@ -188,7 +190,7 @@ impl Opened {
             choose_settings(&taken.device, &interface, id);
         }
         let input = endpoint(&interface)?;
-        let mut opened = Opened { input, output: endpoint(&interface).ok(), hid, _taken: taken };
+        let mut opened = Opened { input, output: endpoint(&interface).ok(), wake: Arc::new(Unpark(std::thread::current())), hid, _taken: taken };
         opened.listen();
         Ok(opened)
     }
@@ -215,7 +217,15 @@ impl Opened {
 
 impl Device for Opened {
     fn read(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
-        let Some(done) = self.input.wait_next_complete(wait) else { return Ok(None) };
+        let waker = Waker::from(self.wake.clone());
+        let mut look = || self.input.poll_next_complete(&mut Context::from_waker(&waker));
+        let mut done = look();
+        if done.is_pending() {
+            // (Either there is something then, or the bell has rung, or it has been long enough.)
+            std::thread::park_timeout(wait);
+            done = look();
+        }
+        let Poll::Ready(done) = done else { return Ok(None) };
         match done.status {
             Ok(()) => {
                 let report = done.buffer.to_vec();
@@ -225,6 +235,11 @@ impl Device for Opened {
             Err(why @ (TransferError::Disconnected | TransferError::Cancelled)) => Err(why.into()),
             Err(_) => self.listen_again().map(|()| None),
         }
+    }
+
+    fn bell(&self) -> Bell {
+        let wake = self.wake.clone();
+        Arc::new(move || wake.0.unpark())
     }
 
     fn write(&mut self, report: &[u8]) -> io::Result<()> {

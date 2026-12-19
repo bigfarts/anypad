@@ -9,8 +9,9 @@
 
 use super::Backend;
 use super::apple::{self, Reading};
+use crate::gamepad::{Ask, Gamepad};
 use crate::pads::Pads;
-use crate::{Error, Event};
+use crate::{Error, Event, Id};
 use objc2::rc::Retained;
 use objc2_game_controller::GCController;
 
@@ -37,7 +38,10 @@ impl Backend for Gamepads {
         }
         for controller in listed {
             if !self.controllers.iter().any(|(known, _)| *known == controller) {
-                let reading = Reading::of(&controller, &[]).map(|(reading, _)| reading);
+                let reading = Reading::of(&controller, &[]).map(|(reading, layout)| {
+                    self.pads.connect(&key(&controller), layout.info());
+                    reading
+                });
                 self.controllers.push((controller, reading));
             }
         }
@@ -46,14 +50,30 @@ impl Backend for Gamepads {
                 self.pads.update(&key(controller), reading.pad());
             }
         }
-        for (controller, reading) in &mut self.controllers {
-            if let Some(reading) = reading
-                && let Some((_, player)) = self.pads.players().find(|(pad, _)| **pad == key(controller))
-            {
+        self.show_players();
+        self.pads.take()
+    }
+
+    fn gamepads(&self) -> impl Iterator<Item = &Gamepad> {
+        self.pads.iter()
+    }
+
+    fn ask(&mut self, pad: Id, what: Ask) {
+        if let Ask::Player(player) = what {
+            self.pads.set_player(pad, player);
+            self.show_players();
+        }
+    }
+}
+
+impl Gamepads {
+    /// Have the controllers with lights show whose they are.
+    fn show_players(&mut self) {
+        for (pad, player) in self.pads.new_players() {
+            if let Some((controller, Some(reading))) = self.controllers.iter().find(|(controller, _)| key(controller) == pad) {
                 reading.show(controller, player);
             }
         }
-        self.pads.take()
     }
 }
 

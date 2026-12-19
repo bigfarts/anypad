@@ -1,13 +1,14 @@
 //! The controllers that speak one of Xbox's protocols, which Windows reads itself: up to four, each in a slot.
 
 use super::mappings::XINPUT;
-use crate::devices::UsbId;
+use crate::devices::{self, UsbId};
 use crate::drivers::roster::Twins;
 use crate::mapping::guid::{Guid, bus};
 use crate::devices::ids::*;
 use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::mapping::numbered::{LOW, Numbered};
-use crate::drivers::reader::{Line, News, Reader};
+use crate::drivers::reader::{Asked as Requests, Line, News, Reader};
+use crate::gamepad::Info;
 use crate::drivers::steam::Labels;
 #[cfg(test)]
 use crate::pads::Pad;
@@ -15,7 +16,7 @@ use crate::pads::Pad;
 use crate::drivers::steam::Steam;
 use std::mem::transmute;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{ERROR_DEVICE_NOT_CONNECTED, ERROR_SUCCESS};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Input::XboxController::*;
@@ -129,6 +130,7 @@ struct Controller {
     xinput: XInput,
     slot: u32,
     id: UsbId,
+    info: Info,
     numbered: Numbered,
     labels: Labels,
     /// The number of what it said last, or 0.
@@ -151,15 +153,18 @@ impl Controller {
         let mapping = Mapping::find(reader.steam.mappings.iter(), guid).or(XINPUT.first())?;
         // (Where its axes rest is known. The third and the last are the triggers.)
         let numbered = Numbered::new(mapping, [6, BUTTONS.len(), 1], &[0, 0, LOW, 0, 0, LOW]);
-        Some(Controller { xinput, slot, id, numbered, labels: Labels::of(&reader.steam), packet: 0 })
+        let info = Info::mapped(&devices::full_name(id, "", &name), id, version, guid, mapping);
+        Some(Controller { xinput, slot, id, info, numbered, labels: Labels::of(&reader.steam), packet: 0 })
     }
 
     /// Read it till it is gone, or not wanted.
     fn read(mut self, line: &Line) {
         let mut held = self.numbered.pad();
-        line.tell(0, News::BySystem { twins: Twins::OfId(self.id) });
+        line.tell(0, News::BySystem { info: self.info.clone().into(), twins: Twins::OfId(self.id) });
         line.tell(0, News::Holds(held));
+        let mut requests = Requests::default();
         while line.wanted() && self.look() {
+            while requests.next(line, Instant::now()).is_some() {}
             if self.numbered.pad() != held {
                 held = self.numbered.pad();
                 line.tell(0, News::Holds(held));

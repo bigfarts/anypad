@@ -7,6 +7,7 @@
 use super::mappings::{ANDROID, ANDROID_TO_28};
 use crate::devices::ids::*;
 use crate::devices::{self, System, UsbId};
+use crate::gamepad::Info;
 use crate::mapping::guid::{Guid, bus};
 use crate::mapping::numbered::Numbered;
 use crate::mapping::{Input, Mapping, Output, Span};
@@ -107,14 +108,6 @@ pub struct Range {
     pub length: f32,
 }
 
-/// What a gamepad is.
-#[derive(Debug, PartialEq)]
-pub struct About {
-    pub id: UsbId,
-    pub name: String,
-    pub guid: Guid,
-}
-
 /// A gamepad as it is read.
 pub struct Reading {
     numbered: Numbered,
@@ -127,7 +120,7 @@ pub struct Reading {
 
 impl Reading {
     /// How a device is read, and what it is, if it is a gamepad. `version` is Android's.
-    pub fn of(device: &Device, version: i32, own: &[Mapping]) -> Option<(Reading, About)> {
+    pub fn of(device: &Device, version: i32, own: &[Mapping]) -> Option<(Reading, Info)> {
         const DPAD_SOURCE: i32 = 0x201;
         const GAMEPAD: i32 = 0x401;
         const JOYSTICK_CLASS: i32 = 0x10;
@@ -169,7 +162,10 @@ impl Reading {
         let automatic = || automatic(device.id, buttons, marks(&axes), version).map(|binds| Mapping { id: guid, crc: None, binds: binds.into() });
         let mapping = Mapping::find(own.iter().chain(older).chain(ANDROID), guid).cloned().or_else(automatic)?;
         let numbered = Numbered::new(&mapping, [axes.len(), count, 0], &Numbered::rests(device.id, axes.len())).unasked();
-        Some((Reading { numbered, axes, hat, dpad: [false; 4] }, About { id: device.id, name, guid }))
+        // (SDL has nothing to say of one without a product by its id.)
+        let id = if vendor == 0 || product == 0 { (guid.info().vendor, guid.info().product) } else { device.id };
+        let info = Info::mapped(&name, id, 0, guid, &mapping);
+        Some((Reading { numbered, axes, hat, dpad: [false; 4] }, info))
     }
 
     /// A key went down or up.
