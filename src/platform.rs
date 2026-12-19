@@ -9,7 +9,7 @@ pub(crate) trait Backend {
     fn poll(&mut self) -> Vec<Event>;
 }
 
-// (Android's and iOS's are built for the tests of a desktop too.)
+// (Android's, iOS's and the browser's are built for the tests of a desktop too.)
 #[cfg(any(android, test))]
 #[cfg_attr(not(android), allow(dead_code))]
 mod android;
@@ -22,7 +22,8 @@ mod ios;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(web)]
+#[cfg(any(web, all(test, target_os = "macos")))]
+#[cfg_attr(not(web), allow(dead_code))]
 mod web;
 #[cfg(windows)]
 mod windows;

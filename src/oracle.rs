@@ -1,6 +1,10 @@
 //! SDL itself, for the tests to ask what it makes of the same controllers. `tools/against-sdl` makes the programs.
 
 use crate::Button;
+#[cfg(target_os = "macos")]
+use crate::devices::{PadType, UsbId};
+#[cfg(target_os = "macos")]
+use crate::mapping::guid::Guid;
 use crate::mapping::guid::crc16;
 use crate::mapping::{Input, Mapping};
 use crate::pads::{AXES, Pad};
@@ -131,6 +135,27 @@ impl Differ {
     }
 }
 
+/// What a gamepad is.
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq)]
+pub struct About {
+    pub guid: Guid,
+    pub id: UsbId,
+    pub pad_type: String,
+    pub name: String,
+}
+
+/// SDL's word for a type.
+#[cfg(target_os = "macos")]
+pub fn type_name(pad_type: PadType) -> String {
+    match pad_type {
+        PadType::JoyConLeft => "joyconleft".into(),
+        PadType::JoyConRight => "joyconright".into(),
+        PadType::JoyConPair => "joyconpair".into(),
+        _ => format!("{pad_type:?}").to_lowercase(),
+    }
+}
+
 /// A program with SDL in it. It says what SDL's gamepad holds after everything it is told.
 pub struct Oracle {
     child: Child,
@@ -163,6 +188,17 @@ impl Oracle {
     pub fn ask(&mut self, line: &str) -> State {
         writeln!(self.ask.as_ref().unwrap(), "{line}").unwrap();
         self.answer()
+    }
+
+    /// What SDL says the gamepad is: its id for mappings, its vendor and product, its type and its name.
+    #[cfg(target_os = "macos")]
+    pub fn about(&mut self) -> About {
+        writeln!(self.ask.as_ref().unwrap(), "about").unwrap();
+        let line = self.answers.next().expect("the oracle has stopped").unwrap();
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [guid, vendor, product, pad_type, name] = fields[..] else { panic!("{line}") };
+        let number = |text| u16::from_str_radix(text, 16).unwrap();
+        About { guid: Guid::parse(guid), id: (number(vendor), number(product)), pad_type: pad_type.into(), name: name.into() }
     }
 
     /// What SDL has sent the controller since this was last asked.

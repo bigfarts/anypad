@@ -36,7 +36,7 @@ sed 's/\(#define SDL_MINIMUM_GUIDE_BUTTON_DELAY_MS\).*/\1 0/' "$sdl/src/joystick
 parts=
 if [ $system = browser ]; then
     # (It is built as if for the browser: none of this system's joysticks, and none of its mappings.)
-    sed -e 's/#define SDL_JOYSTICK_\(HIDAPI\|IOKIT\|MFI\|VIRTUAL\) 1//' \
+    sed -E -e 's/#define SDL_JOYSTICK_(HIDAPI|IOKIT|MFI|VIRTUAL) 1//' \
         -e 's/#include <SDL3\/SDL_platform_defines.h>/&\n#undef SDL_PLATFORM_MACOS\n#undef SDL_PLATFORM_APPLE\n#define SDL_JOYSTICK_EMSCRIPTEN 1/' \
         "$config/SDL_build_config.h" > "$work/SDL_build_config.h"
     config=$work

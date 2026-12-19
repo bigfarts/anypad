@@ -67,6 +67,7 @@ TABLES = {
     "ifdef SDL_JOYSTICK_XINPUT": ("platform/windows", "XINPUT", "XInput's, which is the same for every one"),
     "ifdef SDL_PLATFORM_MACOS": ("platform/macos", "IOKIT", "IOKit's"),
     "ifdef SDL_JOYSTICK_MFI": ("platform/apple", "GAME_CONTROLLER", "GameController's"),
+    "ifdef SDL_JOYSTICK_EMSCRIPTEN": ("platform/web", "STANDARD", "The one every gamepad has that has none of its own"),
     "if defined(SDL_JOYSTICK_LINUX) || defined(SDL_PLATFORM_OPENBSD)": ("platform/linux", "EVDEV", "evdev's"),
 }
 BUTTONS = {
@@ -115,7 +116,7 @@ def input(field):
 def mapping(row):
     digits, name, *fields = row.rstrip(",").split(",")
     # (One for all there are has no id.)
-    digits = "0" * 32 if digits == "xinput" else digits
+    digits = "0" * 32 if digits in ("xinput", "default") else digits
     if not re.fullmatch(r"[0-9a-f]{32,}", digits):
         sys.exit(f"mappings: no id in {row}")
     left_out["ids with digits too many, which SDL doesn't read"] += len(digits) > 32
