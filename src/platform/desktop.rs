@@ -2,6 +2,7 @@
 //!
 //! What a controller says over HID is the same on all of them, so each kind's driver is here once, in [`hid`]. A
 //! system's own module lists and opens its HID devices, and reads the interfaces of its own it has for joysticks.
+//! What is no HID device to a system is read over raw USB, in [`usb`].
 //! (macOS's HID devices are in. Windows's and Linux's are still to come, and so are the interfaces of their own.)
 
 mod devices;
@@ -17,6 +18,7 @@ mod macos;
 mod mapping;
 mod roster;
 mod steam;
+mod usb;
 #[cfg(windows)]
 mod windows;
 
@@ -45,7 +47,8 @@ pub struct Gamepads {
 impl Backend for Gamepads {
     fn open() -> Result<Self, Error> {
         let (reader, sent, wanting) = Reader::new(Steam::here());
-        system::watch(reader).map_err(|why| Error(format!("watching for gamepads: {why}")))?;
+        let reader = Arc::new(reader);
+        system::watch(reader.clone()).and_then(|()| usb::watch(reader)).map_err(|why| Error(format!("watching for gamepads: {why}")))?;
         Ok(Gamepads { roster: Roster::default(), sent, _wanting: wanting })
     }
 

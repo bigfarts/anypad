@@ -1,6 +1,6 @@
 //! The Switch's controllers, the old consoles' controllers made for it, and the many made like them.
 
-use super::{Controller, Gone, Info, Kind, STICKS, TRIGGERS, address, bytes, dpad, press, stick, sticks, trigger_buttons};
+use super::{Controller, Gone, Info, Kind, STICKS, TRIGGERS, address, bytes, dpad, press, stick, sticks, trigger_buttons, twelves};
 use crate::platform::desktop::devices::{self, PadType, lists};
 use crate::platform::desktop::ids::*;
 use crate::platform::pads::Pad;
@@ -11,7 +11,7 @@ pub(super) const SWITCH: Kind = Kind { may_be, run };
 
 fn may_be(info: &Info, pad_type: PadType) -> bool {
     match info.id {
-        // (It speaks another protocol.)
+        // (The Switch 2's speaks another protocol.)
         (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH2_PRO) => false,
         (
             VENDOR_NINTENDO,
@@ -75,6 +75,8 @@ impl Half {
         let mut turned = Pad::default();
         buttons.into_iter().for_each(|(upright, sideways)| turned.set(sideways, pad.held(upright)));
         turned.set(trigger.1, pad.axis(trigger.0) > 0.0);
+        // (The C button of a Switch 2's right one.)
+        turned.set(Misc2, pad.held(Misc2));
         turned.set_axis(Axis::LeftX, sticks[0]);
         turned.set_axis(Axis::LeftY, sticks[1]);
         turned
@@ -192,14 +194,6 @@ impl Range {
         *end = (*end).max(from_middle.abs());
         if from_middle == 0 { 0.0 } else { from_middle as f32 / *end as f32 }
     }
-}
-
-/// Numbers of 12 bits each, two in three bytes.
-fn twelves<const N: usize>(packed: &[u8]) -> [u16; N] {
-    std::array::from_fn(|at| {
-        let [low, middle, high] = std::array::from_fn(|byte| u16::from(packed[at / 2 * 3 + byte]));
-        if at % 2 == 0 { low | (middle & 0x0f) << 8 } else { middle >> 4 | high << 4 }
-    })
 }
 
 /// The kinds of reports with what it holds.
@@ -547,7 +541,7 @@ pub(super) mod tests {
         [&[WHOLE, 0, 0][..], &buttons, &stick(left_x, left_y), &stick(right_x, right_y), &[0; 37]].concat()
     }
 
-    fn pack(numbers: [u16; 6]) -> Vec<u8> {
+    pub fn pack(numbers: [u16; 6]) -> Vec<u8> {
         numbers.chunks(2).flat_map(|two| [two[0] as u8, (two[0] >> 8 | (two[1] & 15) << 4) as u8, (two[1] >> 4) as u8]).collect()
     }
 

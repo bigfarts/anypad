@@ -5,30 +5,32 @@ mod mappings;
 
 use super::hid::{Device, Info, Reader};
 use super::ids::*;
-use objc2_core_foundation::{CFBoolean, CFNumber, CFRetained, CFRunLoop, CFRunLoopMode, CFRunLoopRunResult, CFString, kCFRunLoopDefaultMode};
+use super::usb::Commands;
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFRunLoop, CFRunLoopMode, CFRunLoopRunResult, CFString, kCFRunLoopDefaultMode};
 use objc2_io_kit::{
-    IOHIDDevice, IOHIDManager, IOHIDReportType, IOObjectConformsTo, IOObjectRelease, IOObjectRetain, IORegistryEntryGetRegistryEntryID,
-    IORegistryEntrySearchCFProperty, IOReturn, io_service_t, kIORegistryIterateParents, kIORegistryIterateRecursively, kIOReturnSuccess,
+    IOHIDDevice, IOHIDManager, IOHIDReportType, IOObjectConformsTo, IOObjectRelease, IOObjectRetain, IORegistryEntrySearchCFProperty, IOReturn,
+    IOServiceGetBusyState, IOServiceGetMatchingService, io_service_t, kIORegistryIterateParents, kIORegistryIterateRecursively, kIOReturnSuccess,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_void};
 use std::io;
 use std::ptr::{NonNull, null_mut};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How often the thread that finds devices looks whether it is wanted.
 const LOOKS: Duration = Duration::from_secs(1);
 
 /// Hand `reader` every HID device, the ones attached and then each that comes.
-pub(super) fn watch(reader: Reader) -> io::Result<()> {
+pub(super) fn watch(reader: Arc<Reader>) -> io::Result<()> {
     std::thread::Builder::new().name("anypad devices".into()).spawn(move || {
         let Some(run_loop) = CFRunLoop::current() else { return };
         let manager = IOHIDManager::new(None, 0);
         // SAFETY: `found` runs in this thread's run loop only, which is below, and `reader` outlives that.
         unsafe {
             manager.set_device_matching(None);
-            manager.register_device_matching_callback(Some(found), (&raw const reader).cast_mut().cast());
+            manager.register_device_matching_callback(Some(found), Arc::as_ptr(&reader).cast_mut().cast());
             manager.schedule_with_run_loop(&run_loop, mode());
         }
         while reader.wanted() {
@@ -53,14 +55,10 @@ unsafe extern "C-unwind" fn found(context: *mut c_void, _result: IOReturn, _mana
     // SAFETY: what `watch` gave it, and a device the manager holds through this call.
     let (reader, device) = unsafe { (&*context.cast_const().cast::<Reader>(), device.as_ref()) };
     let service = Service::of(device);
-    let mut key = 0;
-    // SAFETY: a service held, and a place for its id.
-    if unsafe { IORegistryEntryGetRegistryEntryID(service.0, &raw mut key) } == 0 {
-        reader.attach(info(device, key), move || Opened::new(service));
-    }
+    reader.attach(info(device), move || Opened::new(service));
 }
 
-fn info(device: &IOHIDDevice, key: u64) -> Info {
+fn info(device: &IOHIDDevice) -> Info {
     let property = |name| device.property(&CFString::from_static_str(name));
     let number = |name| property(name).and_then(|value| value.downcast::<CFNumber>().ok()?.as_i64()).unwrap_or(0) as u16;
     let text = |name| property(name).and_then(|value| value.downcast::<CFString>().ok()).map(|text| text.to_string()).unwrap_or_default();
@@ -74,7 +72,6 @@ fn info(device: &IOHIDDevice, key: u64) -> Info {
     // ("Bluetooth", and "Bluetooth Low Energy" with and without its spaces.)
     let bluetooth = text("Transport").starts_with("Bluetooth");
     Info {
-        key,
         id,
         version,
         bluetooth,
@@ -123,9 +120,26 @@ impl Drop for Service {
     }
 }
 
+/// Wait till the system has its own driver for a device it has just found, if it has one. The device is the one with
+/// this id in its registry.
+pub(super) fn settle(id: u64) {
+    let Ok(id) = i64::try_from(id) else { return };
+    let this = CFDictionary::from_slices(&[&*CFString::from_static_str("IORegistryEntryID")], &[&*CFNumber::new_i64(id)]);
+    // SAFETY: a dictionary of the kind this takes, which names the one service.
+    let service = Service(unsafe { IOServiceGetMatchingService(0, Some(CFRetained::from(this.as_opaque()))) });
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut busy = 0;
+    // SAFETY: a service held, and a place for the number.
+    while unsafe { IOServiceGetBusyState(service.0, &mut busy) } == 0 && busy > 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A device opened, on the thread that reads it.
 struct Opened {
     device: CFRetained<IOHIDDevice>,
+    /// Its interface for commands, once it has been sent one.
+    commands: Option<Commands>,
     run_loop: CFRetained<CFRunLoop>,
     inbox: Box<Inbox>,
     /// Where IOKit puts each report before it hands it over.
@@ -146,7 +160,7 @@ impl Opened {
         check(device.open(0))?;
         let size = device.property(&CFString::from_static_str("MaxInputReportSize")).and_then(|size| size.downcast::<CFNumber>().ok()?.as_i64());
         let buffer = vec![Cell::new(0); usize::try_from(size.unwrap_or(0)).unwrap_or(0).max(64)].into_boxed_slice();
-        let opened = Opened { device, run_loop, inbox: Box::default(), buffer };
+        let opened = Opened { device, commands: None, run_loop, inbox: Box::default(), buffer };
         opened.listen(true);
         Ok(opened)
     }
@@ -239,6 +253,15 @@ impl Device for Opened {
         check(unsafe { self.device.report(IOHIDReportType::Feature, number.into(), place, NonNull::from(&mut got)) })?;
         report.truncate(got.max(0) as usize + skipped);
         Ok(report)
+    }
+
+    fn command(&mut self, command: &[u8]) -> io::Result<Vec<u8>> {
+        if self.commands.is_none() {
+            // (Both are where they are plugged in.)
+            let place = self.device.property(&CFString::from_static_str("LocationID")).and_then(|place| place.downcast::<CFNumber>().ok()?.as_i64());
+            self.commands = Some(Commands::of(|device| place == Some(device.location_id().into()))?);
+        }
+        self.commands.as_mut().map_or_else(|| Err(io::ErrorKind::NotFound.into()), |commands| commands.send(command))
     }
 }
 

@@ -30,8 +30,9 @@ fn wired_may_be(info: &Info, pad_type: PadType) -> bool {
     if info.class.2 == WIRELESS_PROTOCOL || info.interface.is_some_and(|interface| interface > 0) {
         return false;
     }
-    if cfg!(target_os = "macos") {
-        // The rest are read through the system's GameController.
+    if cfg!(target_os = "macos") && info.class == (0, 0, 0) {
+        // The other HID devices are the system's own driver's, and are read through its GameController. One it has no
+        // driver for is read over raw USB, and has a class.
         return info.driver_360 || steams_own(info);
     }
     pad_type == PadType::Xbox360

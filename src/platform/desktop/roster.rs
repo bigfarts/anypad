@@ -1,34 +1,34 @@
 //! Which gamepads there are, by what the threads send of the controllers. Mostly one is the other, but a controller
 //! attached twice is one gamepad, and so are two halves.
 
-use super::hid::{Half, News, Sent};
+use super::hid::{Half, Key, News, Sent};
 use crate::Event;
 use crate::platform::pads::{Pad, Pads};
 
 #[derive(Default)]
 pub(super) struct Roster {
-    pads: Pads<Key>,
+    pads: Pads<Made>,
     /// Every controller with a driver, in the order they came.
     controllers: Vec<Controller>,
 }
 
-/// What a gamepad is made of, by its devices' keys.
+/// What a gamepad is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Key {
-    One(u64),
+enum Made {
+    Of(Key),
     /// The left and the right one.
-    Pair(u64, u64),
+    OfTwo(Key, Key),
 }
 
 struct Controller {
-    key: u64,
+    key: Key,
     bluetooth: bool,
     serial: String,
     half: Option<Half>,
     /// What it holds, if it is there and is read here.
     pad: Option<Pad>,
     /// The other half, if it has one.
-    partner: Option<u64>,
+    partner: Option<Key>,
 }
 
 impl Roster {
@@ -48,7 +48,7 @@ impl Roster {
                 }
             }
             News::Away => self.controllers.iter_mut().filter(|controller| controller.key == key).for_each(|controller| controller.pad = None),
-            News::Gone => self.controllers.retain(|controller| controller.key != key),
+            News::Gone => self.controllers.retain(|controller| controller.key.0 != key.0),
         }
         self.pair();
         self.show();
@@ -64,13 +64,13 @@ impl Roster {
         controller.bluetooth && self.controllers.iter().any(|other| !other.bluetooth && other.is(&controller.serial))
     }
 
-    fn here(&self, key: u64) -> Option<&Controller> {
+    fn here(&self, key: Key) -> Option<&Controller> {
         self.controllers.iter().find(|controller| controller.key == key && controller.pad.is_some())
     }
 
     /// Part the halves that have lost their other one, and pair those that have none, the first that came first.
     fn pair(&mut self) {
-        let alone: Vec<u64> = self.controllers.iter().filter(|c| c.pad.is_none() || c.partner.is_some_and(|other| self.here(other).is_none())).map(|c| c.key).collect();
+        let alone: Vec<Key> = self.controllers.iter().filter(|c| c.pad.is_none() || c.partner.is_some_and(|other| self.here(other).is_none())).map(|c| c.key).collect();
         self.controllers.iter_mut().filter(|controller| alone.contains(&controller.key)).for_each(|controller| controller.partner = None);
         let free = |roster: &Roster, half| roster.controllers.iter().position(|c| c.half == Some(half) && c.partner.is_none() && c.pad.is_some());
         while let (Some(left), Some(right)) = (free(self, Half::Left), free(self, Half::Right)) {
@@ -84,13 +84,13 @@ impl Roster {
         let gamepad = |controller: &Controller| {
             let pad = controller.pad?;
             match (controller.half, controller.partner.and_then(|partner| self.here(partner))) {
-                (Some(Half::Left), Some(right)) => Some((Key::Pair(controller.key, right.key), pad.join(&right.pad?))),
+                (Some(Half::Left), Some(right)) => Some((Made::OfTwo(controller.key, right.key), pad.join(&right.pad?))),
                 (Some(Half::Right), Some(_)) => None,
-                (Some(half), None) => Some((Key::One(controller.key), half.sideways(&pad))),
-                (None, _) => Some((Key::One(controller.key), pad)),
+                (Some(half), None) => Some((Made::Of(controller.key), half.sideways(&pad))),
+                (None, _) => Some((Made::Of(controller.key), pad)),
             }
         };
-        let gamepads: Vec<(Key, Pad)> = self.controllers.iter().filter_map(gamepad).collect();
+        let gamepads: Vec<(Made, Pad)> = self.controllers.iter().filter_map(gamepad).collect();
         self.pads.retain(|key| gamepads.iter().any(|(one, _)| one == key));
         gamepads.iter().for_each(|(key, pad)| self.pads.update(key, *pad));
     }
@@ -123,10 +123,10 @@ mod tests {
     fn a_controller_attached_twice_is_one() {
         let mut roster = Roster::default();
         let mut take = |key, news| {
-            roster.take(Sent { key, news });
+            roster.take(Sent { key: (key, 0), news });
             roster.events().into_iter().map(|event| event.kind).collect::<Vec<_>>()
         };
-        let holds = |pad| News::Holds(pad);
+        let holds = News::Holds;
         assert_eq!([take(1, found(true, "0102", None)), take(1, holds(Pad::default()))], [vec![], vec![Connected]]);
         assert_eq!([take(2, found(false, "0102", None)), take(2, holds(Pad::default()))], [[Disconnected], [Connected]]);
         assert_eq!(take(1, holds(pressed(Button::South))), []);
@@ -140,7 +140,7 @@ mod tests {
     fn joy_cons_pair() {
         let mut roster = Roster::default();
         let mut take = |key, news| {
-            roster.take(Sent { key, news });
+            roster.take(Sent { key: (key, 0), news });
             roster.events().into_iter().map(|event| (event.pad.0, event.kind)).collect::<Vec<(u32, EventKind)>>()
         };
         for (key, half) in [(1, Half::Left), (2, Half::Left), (3, Half::Right)] {
@@ -152,5 +152,21 @@ mod tests {
         // The first goes, so the second is the right one's.
         assert_eq!(take(1, News::Gone), [(1, Disconnected), (2, Disconnected), (3, Connected), (3, Pressed(Button::East))]);
         assert_eq!(take(2, News::Away), [(3, Disconnected), (4, Connected), (4, Pressed(Button::South))]);
+    }
+
+    /// Each controller of a device comes and goes by itself, and all go with it.
+    #[test]
+    fn several_are_on_one_device() {
+        let mut roster = Roster::default();
+        let mut take = |which, news| {
+            roster.take(Sent { key: (1, which), news });
+            roster.events().into_iter().map(|event| (event.pad.0, event.kind)).collect::<Vec<(u32, EventKind)>>()
+        };
+        (0..4).for_each(|which| assert_eq!(take(which, found(false, "", None)), []));
+        assert_eq!(take(2, News::Holds(Pad::default())), [(0, Connected)]);
+        assert_eq!(take(1, News::Holds(pressed(Button::South))), [(1, Connected), (1, Pressed(Button::South))]);
+        assert_eq!(take(2, News::Away), [(0, Disconnected)]);
+        assert_eq!(take(2, News::Holds(Pad::default())), [(2, Connected)]);
+        assert_eq!(take(0, News::Gone), [(1, Disconnected), (2, Disconnected)]);
     }
 }

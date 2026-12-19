@@ -30,6 +30,11 @@ objc2-game-controller = { version = "0.3", default-features = false, features = 
     "GCPhysicalInputProfile",
 ] }
 
+# The desktops' raw USB.
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+futures-core = "0.3"
+nusb = "0.2"
+
 # macOS's HID devices.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }

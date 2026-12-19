@@ -1,11 +1,12 @@
 /* SDL, reading a controller that isn't there: everything of it is real but its HID devices, its clock and its thread
  * for writing, without which it does the same every time.
  *
- *   oracle <vendor> <product> <version> <bluetooth> <usage page> <usage> <serial> <maker> <product> <interface> [<what it says>...]
+ *   oracle <vendor> <product> <version> <bluetooth> <usage page> <usage> <serial> <maker> <product>
+ *          <interface> <its class> <subclass> <protocol> [<what it says>...]
  *
  * What the controller says: f<hex> is a feature report, r<hex> an input report it has sent before it is opened, and
  * a<hex>=<hex> an input report it answers an output report with that starts with the first, in which dots are any
- * digits. Then each line of input is r<hex>, an input report, or w<milliseconds>, a wait. Each is answered with the
+ * digits. c<hex>=<hex> is the same for the commands it takes on its second USB interface. Then each line of input is r<hex>, an input report, or w<milliseconds>, a wait. Each is answered with the
  * gamepad's state: "-" if there is none, or its buttons' bits and its six axes.
  */
 #include "SDL_internal.h"
@@ -16,6 +17,7 @@
 #include <string.h>
 #include "joystick/hidapi/SDL_hidapijoystick_c.h"
 #include "joystick/hidapi/SDL_hidapi_rumble.h"
+#include "misc/SDL_libusb.h"
 #include <wchar.h>
 
 typedef struct { int length; Uint8 data[512]; } Report;
@@ -24,8 +26,10 @@ typedef struct { const char *asked; Report said; } Answer;
 static Uint64 now = SDL_NS_PER_SECOND;
 static struct SDL_hid_device_info info;
 static Report features[256], queue[64];
-static Answer answers[32];
-static int queued, answering;
+static Answer answers[32], commands[32];
+static int queued, answering, commanding;
+/* What the second interface has still to say. */
+static Report answered;
 static int handle;
 
 Uint64 SDL_GetTicksNS(void) { return now; }
@@ -56,9 +60,9 @@ static void push(Report report)
     }
     queue[queued++] = report;
 }
-int SDL_hid_write(SDL_hid_device *dev, const unsigned char *data, size_t length)
+static const Report *find(const Answer *answers, int count, const unsigned char *data, size_t length)
 {
-    for (int i = 0; i < answering; ++i) {
+    for (int i = 0; i < count; ++i) {
         const char *asked = answers[i].asked;
         size_t at = 0;
         for (; asked[at * 2] != '=' && at < length; ++at) {
@@ -69,9 +73,16 @@ int SDL_hid_write(SDL_hid_device *dev, const unsigned char *data, size_t length)
             }
         }
         if (asked[at * 2] == '=') {
-            push(answers[i].said);
-            break;
+            return &answers[i].said;
         }
+    }
+    return NULL;
+}
+int SDL_hid_write(SDL_hid_device *dev, const unsigned char *data, size_t length)
+{
+    const Report *said = find(answers, answering, data, length);
+    if (said) {
+        push(*said);
     }
     return (int)length;
 }
@@ -101,7 +112,56 @@ int SDL_hid_read_timeout(SDL_hid_device *dev, unsigned char *data, size_t length
 }
 int SDL_hid_read(SDL_hid_device *dev, unsigned char *data, size_t length) { return SDL_hid_read_timeout(dev, data, length, 0); }
 struct SDL_hid_device_info *SDL_hid_get_device_info(SDL_hid_device *dev) { return &info; }
-SDL_PropertiesID SDL_hid_get_properties(SDL_hid_device *dev) { return 0; }
+SDL_PropertiesID SDL_hid_get_properties(SDL_hid_device *dev)
+{
+    static SDL_PropertiesID properties;
+    if (!properties) {
+        properties = SDL_CreateProperties();
+        SDL_SetPointerProperty(properties, SDL_PROP_HIDAPI_LIBUSB_DEVICE_HANDLE_POINTER, &handle);
+    }
+    return properties;
+}
+
+/* The second interface, with an endpoint each way. */
+static const struct libusb_endpoint_descriptor endpoints[] = {
+    { .bEndpointAddress = LIBUSB_ENDPOINT_OUT | 2, .bmAttributes = LIBUSB_TRANSFER_TYPE_BULK },
+    { .bEndpointAddress = LIBUSB_ENDPOINT_IN | 2, .bmAttributes = LIBUSB_TRANSFER_TYPE_BULK },
+};
+static const struct libusb_interface_descriptor second = { .bInterfaceNumber = 1, .bNumEndpoints = 2, .endpoint = endpoints };
+static const struct libusb_interface interfaces[] = { { &second, 1 } };
+static struct libusb_config_descriptor configuration = { .bNumInterfaces = 1, .interface = interfaces };
+static int no_usb(libusb_context **context) { return LIBUSB_ERROR_OTHER; }
+static libusb_device *usb_device(libusb_device_handle *handle) { return NULL; }
+static int usb_configuration(libusb_device *device, uint8_t index, struct libusb_config_descriptor **config) { *config = &configuration; return 0; }
+static void usb_free(struct libusb_config_descriptor *config) {}
+static int usb_detach(libusb_device_handle *handle, int on) { return 0; }
+static int usb_claim(libusb_device_handle *handle, int number) { return 0; }
+static int usb_bulk(libusb_device_handle *handle, unsigned char endpoint, unsigned char *data, int length, int *moved, unsigned int timeout)
+{
+    if (!(endpoint & LIBUSB_ENDPOINT_IN)) {
+        const Report *said = find(commands, commanding, data, length);
+        answered = said ? *said : (Report){ 0 };
+        *moved = length;
+        return 0;
+    }
+    if (!answered.length) {
+        return LIBUSB_ERROR_TIMEOUT;
+    }
+    *moved = SDL_min(length, answered.length);
+    memcpy(data, answered.data, *moved);
+    memmove(answered.data, answered.data + *moved, answered.length -= *moved);
+    return 0;
+}
+bool SDL_InitLibUSB(SDL_LibUSBContext **context)
+{
+    static SDL_LibUSBContext usb = {
+        .init = no_usb, .get_device = usb_device, .get_config_descriptor = usb_configuration, .free_config_descriptor = usb_free,
+        .set_auto_detach_kernel_driver = usb_detach, .claim_interface = usb_claim, .release_interface = usb_claim, .bulk_transfer = usb_bulk,
+    };
+    *context = &usb;
+    return true;
+}
+void SDL_QuitLibUSB(void) {}
 
 bool SDL_HIDAPI_LockRumble(void) { return true; }
 void SDL_HIDAPI_UnlockRumble(void) {}
@@ -178,7 +238,7 @@ int main(int argc, char **argv)
 {
     static char line[2048];
 
-    if (argc < 11) {
+    if (argc < 14) {
         return 2;
     }
     info.path = "there";
@@ -192,12 +252,17 @@ int main(int argc, char **argv)
     info.manufacturer_string = wide(argv[8]);
     info.product_string = wide(argv[9]);
     info.interface_number = atoi(argv[10]);
-    for (int i = 11; i < argc; ++i) {
+    info.interface_class = atoi(argv[11]);
+    info.interface_subclass = atoi(argv[12]);
+    info.interface_protocol = atoi(argv[13]);
+    for (int i = 14; i < argc; ++i) {
         Report report = read_hex(argv[i] + 1);
         if (argv[i][0] == 'f') {
             features[report.data[0]] = report;
         } else if (argv[i][0] == 'a') {
             answers[answering++] = (Answer){ argv[i] + 1, read_hex(strchr(argv[i], '=') + 1) };
+        } else if (argv[i][0] == 'c') {
+            commands[commanding++] = (Answer){ argv[i] + 1, read_hex(strchr(argv[i], '=') + 1) };
         } else {
             push(report);
         }

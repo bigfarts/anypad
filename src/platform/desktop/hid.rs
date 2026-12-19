@@ -5,16 +5,18 @@
 mod against_sdl;
 mod controller;
 mod flydigi;
+mod gamecube;
 mod plain;
 mod playstation;
 mod playstation3;
 mod sinput;
 mod steam_controller;
 mod switch;
+mod switch2;
 mod xbox360;
 mod xbox_one;
 
-pub(super) use controller::{Device, News, Reader, Sent};
+pub(super) use controller::{Device, Key, News, Reader, Sent};
 pub(super) use switch::Half;
 
 use super::devices::{self, PadType, UsbId};
@@ -25,7 +27,9 @@ use controller::{Controller, Gone};
 use std::time::Duration;
 
 /// Every kind of controller with a driver, in the order they are asked.
-const DRIVERS: [&Kind; 19] = [
+const DRIVERS: [&Kind; 22] = [
+    &gamecube::ADAPTER,
+    &gamecube::EVORETRO,
     &plain::LUNA,
     &plain::SHIELD,
     &playstation3::DUALSHOCK_3,
@@ -38,6 +42,7 @@ const DRIVERS: [&Kind; 19] = [
     &steam_controller::DECK,
     &steam_controller::SECOND,
     &switch::SWITCH,
+    &switch2::SWITCH_2,
     &xbox360::WIRED,
     &xbox360::WIRELESS,
     &xbox_one::BLUETOOTH,
@@ -64,8 +69,6 @@ const QUIET: Duration = Duration::from_millis(500);
 /// A HID device, as its system lists it.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Info {
-    /// The system's key for it, which no other device has.
-    pub key: u64,
     pub id: UsbId,
     pub version: u16,
     pub bluetooth: bool,
@@ -92,6 +95,10 @@ impl Info {
         }
     }
 
+    fn pad_type(&self) -> PadType {
+        devices::pad_type_by_interface(self.id.0, self.interface, self.class).unwrap_or_else(|| devices::pad_type(self.id, Some(&self.name()), false))
+    }
+
     /// Whether it says it is something to play with. Nothing else is opened: macOS asks its user before a program may
     /// read a keyboard.
     fn for_games(&self) -> bool {
@@ -104,6 +111,8 @@ impl Info {
                 !mouse || (self.bluetooth && !cfg!(windows))
             }
             VENDOR_FLYDIGI_V1 | VENDOR_FLYDIGI_V2 => page == USAGEPAGE_VENDOR_FLYDIGI,
+            // (It says it is for games, and not what.)
+            VENDOR_NINTENDO if self.id.1 == PRODUCT_NINTENDO_GAMECUBE_ADAPTER => true,
             _ => {
                 page == USAGEPAGE_GENERIC_DESKTOP
                     && matches!(usage, USAGE_GENERIC_JOYSTICK | USAGE_GENERIC_GAMEPAD | USAGE_GENERIC_MULTIAXISCONTROLLER)
@@ -115,6 +124,14 @@ impl Info {
 /// `N` of a report's bytes, if it has them.
 fn bytes<const N: usize>(report: &[u8], at: usize) -> Option<[u8; N]> {
     report.get(at..at + N)?.try_into().ok()
+}
+
+/// Numbers of 12 bits each, two in three bytes.
+fn twelves<const N: usize>(packed: &[u8]) -> [u16; N] {
+    std::array::from_fn(|at| {
+        let [low, middle, high] = std::array::from_fn(|byte| u16::from(packed[at / 2 * 3 + byte]));
+        if at % 2 == 0 { low | (middle & 0x0f) << 8 } else { middle >> 4 | high << 4 }
+    })
 }
 
 /// Where a stick is that says so in a byte, whose middle is between 127 and 128.

@@ -7,6 +7,7 @@ use crate::platform::desktop::devices::{self, PadType, System};
 use crate::platform::desktop::steam::Steam;
 use crate::platform::pads::Pad;
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -26,17 +27,23 @@ pub(in crate::platform::desktop) trait Device {
     /// Send a feature report, whose first byte is its number.
     fn set_feature(&mut self, report: &[u8]) -> io::Result<()>;
 
+    /// Send a command to the USB interface some have for that beside their HID one, and wait for the answer. There may
+    /// be none, which is empty.
+    fn command(&mut self, command: &[u8]) -> io::Result<Vec<u8>>;
+
     /// The time, which the tests' device has its own.
     fn now(&self) -> Instant {
         Instant::now()
     }
 }
 
+/// Which controller it is: its device's number, which no other has, and which it is of the device's own.
+pub(in crate::platform::desktop) type Key = (u64, u8);
+
 /// What [`super::super::Gamepads`] is told of a controller.
 #[derive(Debug)]
 pub(in crate::platform::desktop) struct Sent {
-    /// Its device's [`Info::key`].
-    pub key: u64,
+    pub key: Key,
     pub news: News,
 }
 
@@ -48,7 +55,7 @@ pub(in crate::platform::desktop) enum News {
     Holds(Pad),
     /// The controller has gone, and the device it was on hasn't.
     Away,
-    /// The device has gone.
+    /// The device has gone, and every controller on it.
     Gone,
 }
 
@@ -58,6 +65,7 @@ pub(super) struct Gone;
 
 /// A controller, as its driver has it.
 pub(super) struct Controller {
+    key: u64,
     pub info: Info,
     pub pad_type: PadType,
     device: Box<dyn Device>,
@@ -117,6 +125,12 @@ impl Controller {
         self.device.set_feature(report)
     }
 
+    /// Send a command to the USB interface some have for that beside their HID one, and wait for the answer. There may
+    /// be none, which is empty.
+    pub fn command(&mut self, command: &[u8]) -> io::Result<Vec<u8>> {
+        self.device.command(command)
+    }
+
     /// This driver is the one for the controller. `serial` is the number it says is its own however it is attached, if
     /// it was asked. A driver that returns without this leaves the controller to the next.
     pub fn found(&mut self, serial: Option<String>) {
@@ -125,20 +139,36 @@ impl Controller {
 
     pub fn found_half(&mut self, serial: Option<String>, half: Option<Half>) {
         self.found = true;
-        self.tell(News::Found { bluetooth: self.info.bluetooth, serial: plain(serial.as_ref().unwrap_or(&self.info.serial)), half });
+        self.tell(0, News::Found { bluetooth: self.info.bluetooth, serial: plain(serial.as_ref().unwrap_or(&self.info.serial)), half });
+    }
+
+    /// The same for a device that has so many controllers.
+    pub fn found_several(&mut self, controllers: u8) {
+        self.found = true;
+        (0..controllers).for_each(|which| self.tell(which, News::Found { bluetooth: self.info.bluetooth, serial: String::new(), half: None }));
     }
 
     pub fn holds(&mut self, pad: Pad) {
-        self.tell(News::Holds(pad));
+        self.holds_in(0, pad);
+    }
+
+    /// What one of several holds.
+    pub fn holds_in(&mut self, which: u8, pad: Pad) {
+        self.tell(which, News::Holds(pad));
     }
 
     pub fn away(&mut self) {
-        self.tell(News::Away);
+        self.away_in(0);
     }
 
-    fn tell(&self, news: News) {
+    /// One of several is away.
+    pub fn away_in(&mut self, which: u8) {
+        self.tell(which, News::Away);
+    }
+
+    fn tell(&self, which: u8, news: News) {
         // (If nobody wants it any more, this is about to end.)
-        let _ = self.sent.send(Sent { key: self.info.key, news });
+        let _ = self.sent.send(Sent { key: (self.key, which), news });
     }
 
     /// Have the first driver that is the one for it read it, till it is gone.
@@ -153,7 +183,7 @@ impl Controller {
 
 impl Drop for Controller {
     fn drop(&mut self) {
-        self.tell(News::Gone);
+        self.tell(0, News::Gone);
     }
 }
 
@@ -162,11 +192,13 @@ fn plain(serial: &str) -> String {
     serial.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase()
 }
 
-/// What a system's own module hands every HID device it finds.
+/// What every device found is handed to.
 pub(in crate::platform::desktop) struct Reader {
     steam: Steam,
     sent: Sender<Sent>,
     wanted: Weak<()>,
+    /// How many devices there have been.
+    devices: AtomicU64,
 }
 
 impl Reader {
@@ -174,7 +206,7 @@ impl Reader {
     pub fn new(steam: Steam) -> (Reader, Receiver<Sent>, Arc<()>) {
         let (sent, receiver) = channel();
         let wanting = Arc::new(());
-        (Reader { steam, sent, wanted: Arc::downgrade(&wanting) }, receiver, wanting)
+        (Reader { steam, sent, wanted: Arc::downgrade(&wanting), devices: AtomicU64::new(0) }, receiver, wanting)
     }
 
     pub fn wanted(&self) -> bool {
@@ -184,19 +216,19 @@ impl Reader {
     /// Read a device just found, if it may be a controller. `open` runs on the thread that reads it.
     pub fn attach<D: Device + 'static>(&self, info: Info, open: impl FnOnce() -> io::Result<D> + Send + 'static) {
         let name = info.name();
-        log::debug!("gamepad: a HID device: {name}, {:04x}:{:04x}, usage {:02x}:{:02x}", info.id.0, info.id.1, info.usage.0, info.usage.1);
+        log::debug!("gamepad: a device: {name}, {:04x}:{:04x}, usage {:02x}:{:02x}", info.id.0, info.id.1, info.usage.0, info.usage.1);
         if !info.for_games() || devices::ignored(System::HERE, &self.steam, info.id, info.version, &name) {
             return;
         }
-        let pad_type = devices::pad_type(info.id, Some(&name), false);
+        let pad_type = info.pad_type();
         if !DRIVERS.iter().any(|kind| (kind.may_be)(&info, pad_type)) {
             return;
         }
-        let (sent, wanted) = (self.sent.clone(), self.wanted.clone());
+        let (key, sent, wanted) = (self.devices.fetch_add(1, Ordering::Relaxed), self.sent.clone(), self.wanted.clone());
         let thread = std::thread::Builder::new().name("anypad controller".into()).spawn(move || {
             std::thread::sleep(SETTLES);
             match open() {
-                Ok(device) => Controller { info, pad_type, device: Box::new(device), sent, wanted, found: false }.run(),
+                Ok(device) => Controller { key, info, pad_type, device: Box::new(device), sent, wanted, found: false }.run(),
                 Err(why) => log::warn!("gamepad: opening {name}: {why}"),
             }
         });
@@ -219,6 +251,15 @@ pub(super) mod bench {
         pub features: HashMap<u8, Vec<u8>>,
         /// What it answers an output report with that starts with this, in hexadecimal. Dots are any digits.
         pub answers: Vec<(String, Vec<u8>)>,
+        /// The same for commands. One with none of these has no interface for them.
+        pub commands: Vec<(String, Vec<u8>)>,
+    }
+
+    /// The answer among these to what starts with its pattern.
+    fn answer<'a>(answers: &'a [(String, Vec<u8>)], said: &[u8]) -> Option<&'a Vec<u8>> {
+        let said = hex(said);
+        let matches = |pattern: &str| pattern.len() <= said.len() && pattern.bytes().zip(said.bytes()).all(|(wanted, digit)| wanted == b'.' || wanted == digit);
+        answers.iter().find(|(pattern, _)| matches(pattern)).map(|(_, answer)| answer)
     }
 
     pub fn hex(report: &[u8]) -> String {
@@ -265,10 +306,8 @@ pub(super) mod bench {
         }
 
         fn write(&mut self, report: &[u8]) -> io::Result<()> {
-            let said = hex(report);
-            let matches = |pattern: &str| pattern.bytes().zip(said.bytes()).all(|(wanted, digit)| wanted == b'.' || wanted == digit);
-            match self.script.answers.iter().find(|(pattern, _)| matches(pattern)) {
-                Some((_, answer)) => self.reports.push_back(answer.clone()),
+            match answer(&self.script.answers, report) {
+                Some(answer) => self.reports.push_back(answer.clone()),
                 None => drop(self.written.send(report.into())),
             }
             Ok(())
@@ -280,6 +319,14 @@ pub(super) mod bench {
 
         fn set_feature(&mut self, _report: &[u8]) -> io::Result<()> {
             Ok(())
+        }
+
+        fn command(&mut self, command: &[u8]) -> io::Result<Vec<u8>> {
+            if self.script.commands.is_empty() {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            let _ = self.written.send(command.into());
+            Ok(answer(&self.script.commands, command).cloned().unwrap_or_default())
         }
 
         fn now(&self) -> Instant {
@@ -298,6 +345,8 @@ pub(super) mod bench {
         pub written: Vec<Vec<u8>>,
         pub found: Option<(String, Option<Half>)>,
         pub pad: Option<Pad>,
+        /// What each of several holds, the first of which is [`Self::pad`].
+        pub pads: [Option<Pad>; 4],
     }
 
     impl Bench {
@@ -307,12 +356,12 @@ pub(super) mod bench {
             let ((steps, to_do), (doing, done), (written, writes)) = (channel(), channel(), channel());
             let (reader, sent, wanting) = Reader::new(Steam::default());
             let (now, reports, wanted) = (Instant::now(), first.to_vec().into(), reader.wanted.clone());
-            let pad_type = devices::pad_type(info.id, Some(&info.name()), false);
+            let pad_type = info.pad_type();
             std::thread::spawn(move || {
                 let device = Scripted { script, reports, written, now, till: now, steps: to_do, done: doing };
-                Controller { info, pad_type, device: Box::new(device), sent: reader.sent, wanted, found: false }.run();
+                Controller { key: 0, info, pad_type, device: Box::new(device), sent: reader.sent.clone(), wanted, found: false }.run();
             });
-            let mut bench = Bench { steps, done, sent, writes, _wanting: wanting, runs: true, written: Vec::new(), found: None, pad: None };
+            let mut bench = Bench { steps, done, sent, writes, _wanting: wanting, runs: true, written: Vec::new(), found: None, pad: None, pads: [None; 4] };
             bench.catch_up();
             while bench.runs && bench.found.is_none() {
                 bench.wait(Duration::from_millis(1));
@@ -330,12 +379,15 @@ pub(super) mod bench {
             self.runs = self.done.recv().is_ok();
             self.written.extend(self.writes.try_iter());
             for sent in self.sent.try_iter() {
+                let pad = &mut self.pads[usize::from(sent.key.1)];
                 match sent.news {
                     News::Found { serial, half, .. } => self.found = Some((serial, half)),
-                    News::Holds(pad) => self.pad = Some(pad),
-                    News::Away | News::Gone => self.pad = None,
+                    News::Holds(held) => *pad = Some(held),
+                    News::Away => *pad = None,
+                    News::Gone => self.pads = [None; 4],
                 }
             }
+            self.pad = self.pads[0];
         }
 
         pub fn wait(&mut self, time: Duration) {
@@ -394,6 +446,9 @@ mod tests {
             }
             fn set_feature(&mut self, _: &[u8]) -> io::Result<()> {
                 Ok(())
+            }
+            fn command(&mut self, _: &[u8]) -> io::Result<Vec<u8>> {
+                Err(io::ErrorKind::Unsupported.into())
             }
         }
         let (reader, sent, wanting) = Reader::new(Steam::default());

@@ -4,6 +4,8 @@
 mod controllers;
 #[rustfmt::skip]
 pub(super) mod lists;
+#[rustfmt::skip]
+mod makers;
 
 use super::ids::*;
 use super::steam::Steam;
@@ -113,6 +115,16 @@ pub(super) fn pad_type(id: UsbId, name: Option<&str>, shown: bool) -> PadType {
             Kind::XInputSwitch => PadType::Xbox360,
             _ => PadType::Standard,
         },
+    }
+}
+
+/// A gamepad's type by its USB interface's class, subclass and protocol, which say so of one that speaks one of Xbox's
+/// protocols. Its ids needn't be known then.
+pub(super) fn pad_type_by_interface(vendor: u16, interface: Option<u8>, class: (u8, u8, u8)) -> Option<PadType> {
+    match class {
+        (0xff, 93, 1 | 129) if makers::XBOX_360.contains(&vendor) => Some(PadType::Xbox360),
+        (0xff, 71, 208) if interface == Some(0) && makers::XBOX_ONE.contains(&vendor) => Some(PadType::XboxOne),
+        _ => None,
     }
 }
 

@@ -186,6 +186,16 @@ if LISTS:
     sys.exit(f"devices: no {', '.join(LISTS)}")
 write("devices/lists", "Devices with something particular about them", "SDL_joystick.c", body)
 
+# Who makes controllers with Xbox's protocols, which one tells by its USB interface.
+source = (joystick / "hidapi/SDL_hidapijoystick.c").read_text()
+makers = [re.findall(r"^\s*0x(\w+),", rows, re.M) for rows in re.findall(r"SUPPORTED_VENDORS\[\] = \{(.*?)\};", source, re.S)]
+if len(makers) != 2:
+    sys.exit(f"makers: {len(makers)} lists")
+same("makers", sum(map(len, makers)), len(re.findall(r"^\s*0x\w+,", source, re.M)))
+write("devices/makers", "Whose controllers may speak Xbox's protocols", "SDL_hidapijoystick.c", "\n".join(
+    f"/// The {console}'s.\npub static {list}: &[u16] = &[{', '.join(f'0x{id.lower()}' for id in ids)}];\n"
+    for console, list, ids in zip(("Xbox 360", "Xbox One"), ("XBOX_360", "XBOX_ONE"), makers)))
+
 # The vendors', products' and usages' names.
 source = (joystick / "usb_ids.h").read_text()
 ids = re.findall(r"^#define (\w+)[ \t]+(0[xX][0-9a-fA-F]+)", source, re.M)

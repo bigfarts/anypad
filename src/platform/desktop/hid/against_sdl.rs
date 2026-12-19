@@ -3,7 +3,7 @@
 //! `tools/against-sdl/build.sh` makes the SDL this asks, and says how to run it.
 
 use super::controller::bench::{Bench, Script, hex};
-use super::switch::tests::{answers, owners};
+use super::switch::tests::{answers, owners, pack};
 use super::*;
 use crate::platform::pads::AXES;
 use std::io::{BufRead, BufReader, Lines, Write};
@@ -43,6 +43,8 @@ const BUTTONS: [Button; 26] = [
 struct Dice(u64);
 
 impl Dice {
+    const NEW: Dice = Dice(0x9e37_79b9_7f4a_7c15);
+
     fn roll(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -85,6 +87,13 @@ impl Case {
     fn interface(mut self, interface: u8) -> Case {
         self.info.interface = Some(interface);
         self
+    }
+
+    /// An interface read over raw USB, which is told by its class, subclass and protocol.
+    fn raw(self, class: (u8, u8, u8)) -> Case {
+        let mut case = self.interface(0);
+        (case.info.class, case.info.usage) = (class, (0, 0));
+        case
     }
 
     fn upright(mut self) -> Case {
@@ -372,9 +381,87 @@ fn valve() -> Vec<Case> {
     ]
 }
 
+fn gamecube() -> Vec<Case> {
+    const ADAPTER: UsbId = (VENDOR_NINTENDO, PRODUCT_NINTENDO_GAMECUBE_ADAPTER);
+    const EVORETRO: UsbId = (VENDOR_DRAGONRISE, PRODUCT_EVORETRO_GAMECUBE_ADAPTER1);
+    // (SDL doesn't look at a controller's first report, and so not at how far its sticks and triggers go there.)
+    fn near(places: &mut [u8]) {
+        places.iter_mut().for_each(|place| *place = (*place).clamp(40, 216));
+    }
+    fn adapters(dice: &mut Dice, there: u8, near_by: bool) -> Vec<u8> {
+        let first = dice.0 == Dice::NEW.0;
+        let mut report = anyhow(dice, 37, &[0x21, there]);
+        if first || near_by {
+            near(&mut report[4..10]);
+        }
+        [10, 19, 28].into_iter().for_each(|slot| report[slot] &= !0x30);
+        report
+    }
+    fn evoretros(dice: &mut Dice, length: usize) -> Vec<u8> {
+        let slot = 1 + (dice.roll() % 4 == 0) as u8;
+        if length == 10 { anyhow(dice, 10, &[slot]) } else { anyhow(dice, length, &[]) }
+    }
+    vec![
+        Case::new("GameCube adapter", ADAPTER, false, |dice| adapters(dice, 0x14, false)).quiet(),
+        Case::new("GameCube adapter, coming and going", ADAPTER, false, |dice| {
+            let there = if dice.roll() % 8 == 0 { 0 } else { 0x20 };
+            adapters(dice, there, true)
+        })
+        .quiet(),
+        Case::new("EVORETRO's GameCube adapter", EVORETRO, false, |dice| evoretros(dice, 10)).quiet(),
+        Case::new("EVORETRO's GameCube adapter, version 7", EVORETRO, false, |dice| evoretros(dice, 9)).quiet(),
+    ]
+}
+
+fn switch_2() -> Vec<Case> {
+    const PRO: UsbId = (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH2_PRO);
+    const GAMECUBE: UsbId = (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH2_GAMECUBE_CONTROLLER);
+    const LEFT: UsbId = (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH2_JOYCON_LEFT);
+    const RIGHT: UsbId = (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH2_JOYCON_RIGHT);
+    /// With blocks in its memory, by where they are and what is how far in each.
+    fn remembers(mut case: Case, blocks: &[(u32, usize, Vec<u8>)]) -> Case {
+        for (at, place, what) in blocks {
+            let mut answer = vec![0; 0x50];
+            answer[0x10 + place..][..what.len()].copy_from_slice(what);
+            case.script.commands.push((format!("0291000100080000{}{}", "0".repeat(8), hex(&at.to_le_bytes())), answer));
+        }
+        case
+    }
+    let makers = |at, numbers| (at, 0x28, pack(numbers));
+    let owners = |at, numbers| (at, 0, [vec![0xb2, 0xa1], pack(numbers)].concat());
+    let left = || makers(0x13080, [2000, 2100, 1500, 1400, 1300, 1600]);
+    let right = || makers(0x130c0, [2100, 1900, 1200, 1450, 1500, 1350]);
+    let any: Report = |dice| anyhow(dice, 64, &[5]);
+    // (SDL doesn't have the rails' buttons of one in a pair, or the grip's of one alone.)
+    let paired: Report = |dice| {
+        let mut report = anyhow(dice, 64, &[5]);
+        [5, 7].into_iter().for_each(|byte| report[byte] &= !0x30);
+        report
+    };
+    let alone: Report = |dice| {
+        let mut report = anyhow(dice, 64, &[5]);
+        report[8] = 0;
+        report
+    };
+    vec![
+        remembers(Case::new("Switch 2 Pro", PRO, false, any), &[left(), right()]),
+        remembers(Case::new("Switch 2 Pro, set by its owner", PRO, false, any), &[left(), right(), owners(0x1f_c080, [2048, 2047, 1700, 1650, 1600, 1550])]),
+        remembers(Case::new("Switch 2 Pro, forgetful", PRO, false, any), &[(0x13140, 0, vec![0])]),
+        remembers(Case::new("Switch 2's GameCube", GAMECUBE, false, any), &[left(), right(), (0x13140, 0, vec![30, 36])]),
+        remembers(Case::new("Joy-Con 2, left", LEFT, false, alone), &[left()]),
+        remembers(Case::new("Joy-Con 2, right", RIGHT, false, alone), &[left()]),
+        remembers(Case::new("Joy-Con 2, left, upright", LEFT, false, paired), &[left()]).upright(),
+        remembers(Case::new("Joy-Con 2, right, upright", RIGHT, false, paired), &[left()]).upright(),
+    ]
+}
+
 fn others() -> Vec<Case> {
     const SHIELD: [UsbId; 2] = [(VENDOR_NVIDIA, PRODUCT_NVIDIA_SHIELD_CONTROLLER_V103), (VENDOR_NVIDIA, PRODUCT_NVIDIA_SHIELD_CONTROLLER_V104)];
     let whole_8bitdo: Report = |dice| around::<1>(dice, 34, &[4]);
+    let receiver: Report = |dice| match dice.roll() % 16 {
+        0 => vec![8, if dice.roll() % 4 == 0 { 0 } else { 0x80 }],
+        _ => anyhow(dice, 29, &[0]),
+    };
     let address_8bitdo = [6, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0xaa];
     let eight_bit_do = |what, product, report| Case::new(what, (VENDOR_8BITDO, product), false, report).has(&address_8bitdo);
     vec![
@@ -411,10 +498,9 @@ fn others() -> Vec<Case> {
         Case::new("8BitDo Ultimate 2", (VENDOR_8BITDO, PRODUCT_8BITDO_ULTIMATE2_WIRELESS), false, whole_8bitdo),
         Case::new("8BitDo Ultimate 3", (VENDOR_8BITDO, PRODUCT_8BITDO_ULTIMATE3), false, whole_8bitdo),
         Case::new("Xbox 360, wired", (VENDOR_ASTRO, PRODUCT_ASTRO_C40_XBOX360), false, |dice| anyhow(dice, 20, &[0, 20])),
-        Case::new("Xbox 360, receiver", (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRELESS_RECEIVER), false, |dice| match dice.roll() % 16 {
-            0 => vec![8, if dice.roll() % 4 == 0 { 0 } else { 0x80 }],
-            _ => anyhow(dice, 29, &[0]),
-        }),
+        Case::new("Xbox 360, raw USB", (0x0e6f, 0xfff0), false, |dice| anyhow(dice, 20, &[0, 20])).raw((0xff, 93, 1)),
+        Case::new("Xbox 360, receiver, raw USB", (VENDOR_MICROSOFT, 0xfff0), false, receiver).raw((0xff, 93, 129)),
+        Case::new("Xbox 360, receiver", (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRELESS_RECEIVER), false, receiver),
     ]
 }
 
@@ -433,8 +519,10 @@ impl Oracle {
             .args([info.usage.0, info.usage.1].map(|usage| format!("{usage:x}")))
             .args([&info.serial, &info.maker, &info.product])
             .arg(info.interface.map_or("-1".into(), |interface| interface.to_string()))
+            .args([info.class.0, info.class.1, info.class.2].map(|part| part.to_string()))
             .args(case.script.features.values().map(|report| format!("f{}", hex(report))))
             .args(case.script.answers.iter().map(|(asked, said)| format!("a{asked}={}", hex(said))))
+            .args(case.script.commands.iter().map(|(asked, said)| format!("c{asked}={}", hex(said))))
             .args(first.iter().map(|report| format!("r{}", hex(report))))
             .env("SDL_JOYSTICK_HIDAPI_VERTICAL_JOY_CONS", u8::from(case.upright).to_string())
             .stdin(Stdio::piped())
@@ -475,8 +563,8 @@ fn holds(bench: &Bench, upright: bool) -> Option<(Vec<Button>, [i32; 6])> {
 fn against_sdl() {
     let program = std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program tools/against-sdl/build.sh made");
     let mut failed = false;
-    for case in [playstation(), playstation_3(), switch(), xbox_one(), flydigi(), sinput(), valve(), others()].into_iter().flatten() {
-        let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+    for case in [playstation(), playstation_3(), switch(), xbox_one(), flydigi(), sinput(), valve(), gamecube(), switch_2(), others()].into_iter().flatten() {
+        let mut dice = Dice::NEW;
         let first: Vec<_> = case.talks.then(|| (case.report)(&mut dice)).into_iter().collect();
         let mut oracle = Oracle::new(&program, &case, &first);
         let Case { what, info, script, upright, triggers, report, .. } = case;
@@ -490,7 +578,8 @@ fn against_sdl() {
             age = if sdl.is_some() { age + 1 } else { 0 };
             let same = match (&sdl, &ours) {
                 // SDL leaves out up to three reports once a controller has come. They are there for it all the same.
-                (Some((held, axes)), Some(_)) if age <= 3 && held.is_empty() && *axes == [0; 6] => {
+                // (At rest, an axis it turns around is at -1.)
+                (Some((held, axes)), Some(_)) if age <= 3 && held.is_empty() && axes.iter().all(|at| matches!(at, -1 | 0)) => {
                     start = [None; 6];
                     true
                 }
