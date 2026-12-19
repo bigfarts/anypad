@@ -1,9 +1,9 @@
 //! The Switch's controllers, the old consoles' controllers made for it, and the many made like them.
 
 use super::{Controller, Gone, Info, Kind, STICKS, TRIGGERS, address, bytes, dpad, press, stick, sticks, trigger_buttons, twelves};
-use crate::platform::desktop::devices::{self, PadType, lists};
-use crate::platform::desktop::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices::{self, PadType, lists};
+use crate::devices::ids::*;
+use crate::pads::Pad;
 use crate::{Axis, Button};
 use std::time::Duration;
 

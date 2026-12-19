@@ -3,13 +3,14 @@
 //!
 //! `tools/against-sdl/build-systems.sh` makes the SDL this asks.
 
-use super::game_controller::{Element as GcElement, Layout, place};
-use super::joystick::{Element, Elements, NACON_UNLIMITED, mapping};
-use super::mappings::{GAME_CONTROLLER, IOKIT};
-use crate::platform::desktop::devices::{Kind, kind};
+use crate::platform::apple::{Element as GcElement, Layout, place};
+use super::iokit::{Element, Elements, NACON_UNLIMITED, mapping};
+use super::mappings::IOKIT;
+use crate::platform::apple::mappings::GAME_CONTROLLER;
+use crate::devices::{Kind, kind};
 use crate::platform::desktop::hid::Info;
-use crate::platform::desktop::ids::*;
-use crate::platform::desktop::numbered::Numbered;
+use crate::devices::ids::*;
+use crate::mapping::numbered::Numbered;
 use crate::platform::desktop::oracle::{Dice, Differ, Oracle, named, needs, state};
 use crate::platform::desktop::reader::Reader;
 use crate::platform::desktop::steam::Steam;
@@ -106,7 +107,7 @@ impl Hid {
 }
 
 /// One a mapping is for, with as much as that asks for.
-fn of_mapping(mapping: &crate::platform::desktop::mapping::Mapping, dice: &mut Dice) -> Hid {
+fn of_mapping(mapping: &crate::mapping::Mapping, dice: &mut Dice) -> Hid {
     let info = mapping.id.info();
     let [buttons, axes, hats] = needs(mapping);
     let mut elements: Vec<Made> = (1..=buttons.max(1) as u32).map(Made::button).collect();
@@ -234,7 +235,7 @@ const NAMES: [&str; 12] = [
 #[ignore = "needs SDL: tools/against-sdl/build-systems.sh"]
 fn game_controllers() {
     let (mut oracle, mut dice) = (Oracle::given(), Dice::NEW);
-    let (mut differ, steam, mut seen) = (Differ::new("of the framework's"), Steam::default(), HashSet::new());
+    let (mut differ, mut seen) = (Differ::new("of the framework's"), HashSet::new());
     for number in 0..3000 {
         differ.devices += 1;
         // Mostly what the framework has for all of them, and sometimes anything.
@@ -252,7 +253,7 @@ fn game_controllers() {
             (category, "Backbone One") if category.contains("Switch") => ("MFi", "Backbone One"),
             both => both,
         };
-        let layout = Layout::of((!name.is_empty()).then_some(name), Some(category), &elements, &steam);
+        let layout = Layout::of((!name.is_empty()).then_some(name), Some(category), &elements, &[]);
         // (SDL keeps the mapping it makes, and uses it for another that has the same id by chance.)
         if layout.as_ref().is_some_and(|layout| !seen.insert(layout.mapping.id.with_crc(0).0)) {
             continue;

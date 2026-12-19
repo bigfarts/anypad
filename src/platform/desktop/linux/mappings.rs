@@ -1,8 +1,8 @@
 //! Its devices' mappings. Made from SDL 3.4.14's SDL_gamepad_db.h by tools/import-sdl.py (LICENSE-SDL.txt): change it there.
 
 use crate::{Axis::*, Button::*};
-use crate::platform::desktop::guid::Guid;
-use crate::platform::desktop::mapping::{DOWN, Input::*, LEFT, Mapping, Output::*, RIGHT, Span::*, UP};
+use crate::mapping::guid::Guid;
+use crate::mapping::{DOWN, Input::*, LEFT, Mapping, Output::*, RIGHT, Span::*, UP};
 use std::borrow::Cow::Borrowed;
 
 /// evdev's.

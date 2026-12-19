@@ -1,18 +1,18 @@
-//! A joystick that only has numbers for its buttons, axes and hats, as a gamepad. Its [`Mapping`] says which is which.
+//! A controller that only has numbers for its buttons, axes and hats, as a gamepad. Its [`Mapping`] says which is which.
 
-use super::devices::{UsbId, lists};
-use super::mapping::{Input, Mapping, Output, Span};
+use super::{Input, Mapping, Output, Span};
 use crate::Axis;
-use crate::platform::pads::Pad;
+use crate::devices::{UsbId, lists};
+use crate::pads::Pad;
 
 /// An axis's lowest and highest number, which every system's are brought to.
-pub(super) const LOW: i32 = -32768;
-pub(super) const HIGH: i32 = 32767;
+pub const LOW: i32 = -32768;
+pub const HIGH: i32 = 32767;
 
 /// How far an axis may be off where it rested before it counts as moved.
 const JITTER: i32 = HIGH / 80;
 
-pub(super) struct Numbered {
+pub struct Numbered {
     binds: Vec<(Output, Input)>,
     axes: Vec<Place>,
     buttons: Vec<bool>,
@@ -22,7 +22,7 @@ pub(super) struct Numbered {
     pub by_label: bool,
 }
 
-/// An axis. It gives nothing till it has moved, since a joystick doesn't say where its axes rest.
+/// An axis. It gives nothing till it has moved, since such a one doesn't say where its axes rest.
 #[derive(Clone, Copy, Default)]
 struct Place {
     at: i32,
@@ -51,7 +51,7 @@ impl Numbered {
         Numbered { binds, axes: places, buttons: vec![false; buttons], hats: vec![0; hats], pad: Pad::default(), by_label: false }
     }
 
-    /// Where the axes of a joystick rest, if that is known by how many there are or by what it is.
+    /// Where its axes rest, if that is known by how many there are or by what it is.
     pub fn rests(id: UsbId, axes: usize) -> Vec<i32> {
         // (Two are a d-pad's or a stick's.)
         if axes == 2 || lists::ZERO_CENTERED.contains(&id) { vec![0; axes] } else { Vec::new() }
@@ -200,7 +200,7 @@ fn axis_range(input: Input) -> Option<(usize, (i32, i32))> {
 mod tests {
     use super::*;
     use crate::Button;
-    use crate::platform::desktop::mapping::{DOWN, LEFT, UP};
+    use crate::mapping::{DOWN, LEFT, UP};
 
     fn numbered(binds: &str, rests: &[i32]) -> Numbered {
         Numbered::new(&Mapping::parse(&format!("{:032x},A Pad,{binds},", 3)).unwrap(), [6, 12, 1], rests)

@@ -5,11 +5,11 @@
 //! endian. One without a vendor holds its name from the fifth byte on instead.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(super) struct Guid(pub [u8; 16]);
+pub struct Guid(pub [u8; 16]);
 
 /// What a [`Guid`] says of its device; zeros where it says nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Info {
+pub struct Info {
     pub vendor: u16,
     pub product: u16,
     pub version: u16,
@@ -17,7 +17,7 @@ pub(super) struct Info {
 }
 
 #[cfg_attr(target_os = "linux", allow(dead_code))]
-pub(super) mod bus {
+pub mod bus {
     pub const USB: u16 = 0x03;
     pub const BLUETOOTH: u16 = 0x05;
 }
@@ -103,7 +103,7 @@ impl Guid {
 }
 
 /// CRC-16/ARC, carried on from `crc`.
-pub(super) fn crc16(crc: u16, data: &[u8]) -> u16 {
+pub fn crc16(crc: u16, data: &[u8]) -> u16 {
     data.iter().fold(crc, |crc, byte| {
         (0..8).fold(crc ^ u16::from(*byte), |crc, _| if crc & 1 != 0 { crc >> 1 ^ 0xa001 } else { crc >> 1 })
     })

@@ -3,15 +3,18 @@
 
 use super::mappings::DIRECT_INPUT;
 use super::{Opened, open};
-use crate::platform::desktop::devices::{self, PadType, Twins, UsbId};
-use crate::platform::desktop::guid::{Guid, bus};
+use crate::devices::{self, PadType, UsbId};
+use crate::platform::desktop::roster::Twins;
+use crate::mapping::guid::{Guid, bus};
 use crate::platform::desktop::hid::{Info, Otherwise};
-use crate::platform::desktop::ids::*;
-use crate::platform::desktop::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
-use crate::platform::desktop::numbered::{HIGH, LOW, Numbered};
+use crate::devices::ids::*;
+use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
+use crate::mapping::numbered::{HIGH, LOW, Numbered};
 use crate::platform::desktop::reader::{Line, News, Reader};
 #[cfg(test)]
-use crate::platform::{desktop::steam::Steam, pads::Pad};
+use crate::pads::Pad;
+#[cfg(test)]
+use crate::platform::desktop::steam::Steam;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::time::Duration;
@@ -39,7 +42,7 @@ pub(super) fn otherwise(reader: &Reader, info: &Info, path: &HSTRING) -> Option<
     Some(Box::new(move |device: Opened, line: &Line| {
         // (DirectInput opens it for itself.)
         drop(device);
-        line.tell(0, News::Joystick { twins: Twins::OfId(id) });
+        line.tell(0, News::BySystem { twins: Twins::OfId(id) });
         if let Err(why) = read(&path, id, &mapping, line) {
             log::debug!("gamepad: a joystick is gone: {why}");
         }

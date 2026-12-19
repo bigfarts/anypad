@@ -1,6 +1,6 @@
 //! The controllers known, in order. Made from SDL 3.4.14's controller_list.h by tools/import-sdl.py (LICENSE-SDL.txt): change it there.
 
-use crate::platform::desktop::devices::{Kind::{self, *}, UsbId};
+use crate::devices::{Kind::{self, *}, UsbId};
 
 pub static CONTROLLERS: &[(UsbId, Kind, Option<&str>)] = &[
     ((0x0000, 0x11fb), Unknown, None), // Streaming mobile touch virtual controls

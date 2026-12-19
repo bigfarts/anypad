@@ -7,7 +7,7 @@
 //! `Gamepads.take`, which hands it here through the native methods below ([`key`], [`motion`]) and keeps it from
 //! the rest of the app (whose window, winit's, would make touches of a stick's motion). Those calls come on Java's
 //! main thread, so each waits in a queue till the next poll, on the app's thread, takes them into each pad's
-//! state; the shared differ ([`super::pads`]) hands out what changed. Which pads are attached comes from the system's
+//! state; the shared differ ([`crate::pads`]) hands out what changed. Which pads are attached comes from the system's
 //! list of input devices (`InputDevice.getDeviceIds`, through JNI: ndk-context's VM, which android-activity sets),
 //! looked at once a second at most: a gamepad on it is connected, and one that was on it
 //! and is gone is disconnected. A pad heard from before the list says so is connected at once.
@@ -16,7 +16,7 @@ mod map;
 
 use map::{axis, is_gamepad, key as key_of, keyed, moved};
 use super::Backend;
-use super::pads::Pads;
+use crate::pads::Pads;
 use crate::{Error, Event};
 use jni::objects::{JClass, JIntArray, JValue};
 use jni::sys::{jboolean, jfloat, jint};

@@ -2,9 +2,9 @@
 //! its own for them, and Nintendo's GameCube adapter on the others. The Switch 2's controllers have a HID device and,
 //! beside it, an interface that takes [`Commands`].
 
-use super::devices::UsbId;
-use super::hid::{Device, Info};
-use super::ids::*;
+use crate::devices::UsbId;
+use super::hid::{Device, Info, pad_type_by_interface};
+use crate::devices::ids::*;
 use super::reader::Reader;
 use futures_core::Stream;
 use nusb::descriptors::TransferType;
@@ -81,7 +81,7 @@ fn is_read_here(device: &DeviceInfo) -> bool {
     // (The tests' devices are all read, though they are Linux's.)
     if cfg!(any(target_os = "macos", test)) {
         // (One of a class of its own has no interfaces there till something opens it.)
-        let may_speak = |class| super::devices::pad_type_by_interface(id.0, Some(0), class).is_some();
+        let may_speak = |class| pad_type_by_interface(id.0, Some(0), class).is_some();
         device.interfaces().any(|about| may_speak((about.class(), about.subclass(), about.protocol())))
             || (device.class() == 0xff && [(0xff, 93, 1), (0xff, 71, 208)].into_iter().any(may_speak))
     } else {

@@ -1,7 +1,7 @@
 //! The browser's gamepads, over its [Gamepad API].
 //!
 //! `navigator.getGamepads()` is a snapshot of every pad's buttons and axes, and there is no event for a press or a
-//! stick's motion. So each poll takes a snapshot, and [`super::pads`] says what changed since the last. (The
+//! stick's motion. So each poll takes a snapshot, and [`crate::pads`] says what changed since the last. (The
 //! browser's `gamepadconnected` says nothing a pad's coming into the snapshot doesn't.)
 //!
 //! A pad is hidden from a page until something is pressed on it.
@@ -9,7 +9,7 @@
 //! [Gamepad API]: https://developer.mozilla.org/en-US/docs/Web/API/Gamepad_API
 
 use super::Backend;
-use super::pads::{Pad, Pads};
+use crate::pads::{Pad, Pads};
 use crate::{Axis, Button, Error, Event};
 use wasm_bindgen::JsCast as _;
 

@@ -3,8 +3,8 @@
 
 use super::controller::LOOKS;
 use super::{Controller, Gone, Kind, address, bytes, dpad, place, press, stick, sticks, trigger_buttons, triggers};
-use crate::platform::desktop::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices::ids::*;
+use crate::pads::Pad;
 use crate::{Axis, Button, Button::*};
 use std::time::Duration;
 

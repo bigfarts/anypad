@@ -6,9 +6,9 @@
 //! `tools/in-linux.sh` runs these in a virtual machine: they need root, and the kernel's modules.
 
 use super::Gamepads;
-use super::devices::UsbId;
+use crate::devices::UsbId;
 use super::hid::{answer, described_xbox_one, gip_says};
-use super::ids::*;
+use crate::devices::ids::*;
 use super::usb::Commands;
 use crate::platform::Backend;
 use crate::{Button, Event, EventKind};
@@ -527,11 +527,11 @@ fn a_controller_there_is_twice() {
     [2, 4, 6, 8].into_iter().for_each(|middle| report[middle] = 0x80);
 
     let (gamepads, events) = found();
-    assert_eq!((events, gamepads.roster.joysticks()), (vec![EventKind::Connected], 1));
+    assert_eq!((events, gamepads.roster.by_system()), (vec![EventKind::Connected], 1));
     drop(gamepads);
     std::fs::remove_file(hid).unwrap();
     let (mut gamepads, events) = found();
-    assert_eq!((events, gamepads.roster.joysticks()), (vec![EventKind::Connected], 1));
+    assert_eq!((events, gamepads.roster.by_system()), (vec![EventKind::Connected], 1));
     paired.says(&report);
     event(&mut gamepads, EventKind::Pressed(Button::South));
     drop(paired);

@@ -7,7 +7,7 @@ mod evdev;
 mod mappings;
 
 use super::hid::{Device, Info, usages};
-use super::ids::*;
+use crate::devices::ids::*;
 use super::reader::Reader;
 use super::usb::Commands;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};

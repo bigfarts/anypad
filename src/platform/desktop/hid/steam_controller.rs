@@ -3,9 +3,9 @@
 
 use super::{Controller, Gone, Info, Kind, TRIGGERS, bytes, place, press, sticks};
 use crate::Button::*;
-use crate::platform::desktop::devices;
-use crate::platform::desktop::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices;
+use crate::devices::ids::*;
+use crate::pads::Pad;
 use std::io;
 use std::time::Duration;
 

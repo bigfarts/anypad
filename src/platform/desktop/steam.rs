@@ -3,13 +3,14 @@
 //! With Steam Input on, Steam reads the controllers itself and gives its games a gamepad of its own for each. A game
 //! that read the real ones too would have every press twice.
 
-use super::devices::UsbId;
-use super::mapping::Mapping;
+use crate::devices::{System, UsbId};
+use crate::devices::ids::*;
+use crate::mapping::Mapping;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
-pub(super) struct Steam {
+pub struct Steam {
     /// Whether its own gamepads are this game's to read.
     pub gives_its_own: bool,
     /// The controllers it reads for this game.
@@ -25,7 +26,7 @@ pub(super) struct Steam {
 /// Whether the face buttons of one of Steam's own gamepads come by their labels, which they do if one of Nintendo's is
 /// behind it.
 #[derive(Debug, Default)]
-pub(super) struct Labels {
+pub struct Labels {
     /// Where Steam says so.
     said: Option<PathBuf>,
     by_label: bool,
@@ -63,7 +64,7 @@ impl Steam {
         let steam = Steam::told(|name| std::env::var(name).ok());
         // (In Proton there are only the controllers that are the game's, and its own have other ids.)
         #[cfg(windows)]
-        if steam.gives_its_own && super::system::is_wine() {
+        if steam.gives_its_own && super::windows::is_wine() {
             return Steam { taken: Vec::new(), left: Vec::new(), ..steam };
         }
         steam
@@ -78,6 +79,15 @@ impl Steam {
             mappings: value("SDL_GAMECONTROLLERCONFIG").iter().flat_map(|all| all.lines()).filter_map(Mapping::parse).collect(),
             behind: value("SteamVirtualGamepadInfo").filter(|file| !file.is_empty()).map(PathBuf::from),
         }
+    }
+
+    /// Whether a controller is none of this game's: one Steam reads for it, or one of Steam's own if it has none.
+    pub fn keeps(&self, system: System, id: UsbId, version: u16) -> bool {
+        let steams_own = match system {
+            System::MacOs => (id, version) == ((VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRED_CONTROLLER), 0),
+            _ => id == (VENDOR_VALVE, PRODUCT_STEAM_VIRTUAL_GAMEPAD),
+        };
+        if steams_own { !self.gives_its_own } else { self.has_taken(id) }
     }
 
     /// Whether Steam reads a controller for this game.
@@ -124,5 +134,15 @@ mod tests {
         let steam = Steam { left: vec![(1, 2)], ..Steam::default() };
         assert!(!steam.has_taken((1, 2)) && steam.has_taken((1, 3)));
         assert!(!Steam::told(|_| None).has_taken((1, 3)), "without Steam");
+    }
+
+    /// Steam's own pad is passed over unless Steam gives it to the game, and the pads behind it unless it doesn't.
+    #[test]
+    fn a_pad_steam_has_taken_is_its_own() {
+        let dualsense = (0x054c, 0x0ce6);
+        let steams = (VENDOR_VALVE, PRODUCT_STEAM_VIRTUAL_GAMEPAD);
+        let left = |steam: &Steam| [steams, dualsense].map(|id| !steam.keeps(System::Linux, id, 0));
+        assert_eq!(left(&Steam::default()), [false, true]);
+        assert_eq!(left(&Steam { gives_its_own: true, taken: vec![dualsense], ..Steam::default() }), [true, false]);
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make the desktop's tables of devices and mappings from SDL's: tools/import-sdl.py <an SDL source folder>
+"""Make the tables of devices and mappings from SDL's: tools/import-sdl.py <an SDL source folder>
 
 Every table is counted twice, by its rows as read and by its raw lines. A difference stops the import, and so does
 anything in a row that isn't known here. What is left out on purpose is printed.
@@ -8,7 +8,7 @@ import pathlib, re, sys
 from collections import Counter
 
 sdl = pathlib.Path(sys.argv[1])
-out = pathlib.Path(__file__).resolve().parent.parent / "src/platform/desktop"
+out = pathlib.Path(__file__).resolve().parent.parent / "src"
 joystick = sdl / "src/joystick"
 version = ".".join(
     re.search(rf"#define SDL_{part}_VERSION\s+(\d+)", (sdl / "include/SDL3/SDL_version.h").read_text())[1]
@@ -63,11 +63,11 @@ def text(name):
 
 # The mapping database: a table for each interface this library reads through a mapping, with its system.
 TABLES = {
-    "ifdef SDL_JOYSTICK_DINPUT": ("windows", "DIRECT_INPUT", "DirectInput's"),
-    "ifdef SDL_JOYSTICK_XINPUT": ("windows", "XINPUT", "XInput's, which is the same for every one"),
-    "ifdef SDL_PLATFORM_MACOS": ("macos", "IOKIT", "IOKit's"),
-    "ifdef SDL_JOYSTICK_MFI": ("macos", "GAME_CONTROLLER", "GameController's"),
-    "if defined(SDL_JOYSTICK_LINUX) || defined(SDL_PLATFORM_OPENBSD)": ("linux", "EVDEV", "evdev's"),
+    "ifdef SDL_JOYSTICK_DINPUT": ("platform/desktop/windows", "DIRECT_INPUT", "DirectInput's"),
+    "ifdef SDL_JOYSTICK_XINPUT": ("platform/desktop/windows", "XINPUT", "XInput's, which is the same for every one"),
+    "ifdef SDL_PLATFORM_MACOS": ("platform/desktop/macos", "IOKIT", "IOKit's"),
+    "ifdef SDL_JOYSTICK_MFI": ("platform/apple", "GAME_CONTROLLER", "GameController's"),
+    "if defined(SDL_JOYSTICK_LINUX) || defined(SDL_PLATFORM_OPENBSD)": ("platform/desktop/linux", "EVDEV", "evdev's"),
 }
 BUTTONS = {
     "a": "South", "b": "East", "x": "West", "y": "North", "back": "Back", "guide": "Guide", "start": "Start",
@@ -167,8 +167,8 @@ for section, (system, table, what) in TABLES.items():
     systems[system] = systems.get(system, "") + f"\n/// {what}.\npub static {table}: &[Mapping] = &[\n{''.join(rows.values())}];\n"
 for system, tables in systems.items():
     write(f"{system}/mappings", "Its devices' mappings", "SDL_gamepad_db.h", f"""use crate::{{Axis::*, Button::*}};
-use crate::platform::desktop::guid::Guid;
-use crate::platform::desktop::mapping::{{DOWN, Input::*, LEFT, Mapping, Output::*, RIGHT, Span::*, UP}};
+use crate::mapping::guid::Guid;
+use crate::mapping::{{DOWN, Input::*, LEFT, Mapping, Output::*, RIGHT, Span::*, UP}};
 use std::borrow::Cow::Borrowed;
 {tables}""")
 for section, rows in sections.items():
@@ -196,7 +196,7 @@ controllers = {}
 for (vendor, product, kind, name), *said in rows:
     left_out["controllers listed again"] += usb_id(vendor, product) in controllers
     controllers.setdefault(usb_id(vendor, product), (KINDS[kind], text(name or None), said))
-write("devices/controllers", "The controllers known, in order", "controller_list.h", f"""use crate::platform::desktop::devices::{{Kind::{{self, *}}, UsbId}};
+write("devices/controllers", "The controllers known, in order", "controller_list.h", f"""use crate::devices::{{Kind::{{self, *}}, UsbId}};
 
 pub static CONTROLLERS: &[(UsbId, Kind, Option<&str>)] = &[
 {''.join(commented(f"({id}, {kind}, {name}),", *said) for id, (kind, name, said) in sorted(controllers.items()))}];
@@ -212,7 +212,7 @@ LISTS = {
 }
 UNUSED = {"arcadestick_devices", "flightstick_devices", "throttle_devices", "wheel_devices"}
 source = (joystick / "SDL_joystick.c").read_text()
-count, body = 0, "use crate::platform::desktop::devices::UsbId;\n"
+count, body = 0, "use crate::devices::UsbId;\n"
 for name, rows in re.findall(r"static Uint32 initial_(\w+)\[\] = \{(.*?)\n\};", source, re.S):
     rows = rows_of(name, rows, r"^\s*MAKE_VIDPID\(0x(\w+), 0x(\w+)\),?")
     count += len(rows)
@@ -239,7 +239,7 @@ if len(lists) != 2:
     sys.exit(f"makers: {len(lists)} lists")
 makers = [rows_of(f"{console} makers", rows, r"^\s*0x(\w+),") for console, rows in zip(("Xbox 360", "Xbox One"), lists)]
 same("makers", sum(map(len, makers)), len(re.findall(r"^\s*0x\w+,", source, re.M)))
-write("devices/makers", "Whose controllers may speak Xbox's protocols", "SDL_hidapijoystick.c", "\n".join(
+write("platform/desktop/makers", "Whose controllers may speak Xbox's protocols", "SDL_hidapijoystick.c", "\n".join(
     f"/// The {console}'s.\npub static {list}: &[u16] = &[\n"
     + "".join(commented(f"0x{id.lower()},", *said) for (id,), *said in rows) + "];\n"
     for console, list, rows in zip(("Xbox 360", "Xbox One"), ("XBOX_360", "XBOX_ONE"), makers)))
@@ -255,7 +255,7 @@ for (name, value), above, beside in rows:
         sys.exit(f"ids: {name} is both {names[name]} and {value}")
     if f" {name.removeprefix('USB_')}:" not in body:
         body += ("\n" if above else "") + commented(f"pub const {name.removeprefix('USB_')}: u16 = {value.lower()};", above, beside, "")
-write("ids", "Vendors, products and usages by name", "usb_ids.h", "#![allow(dead_code)]\n\n" + body.lstrip("\n"))
+write("devices/ids", "Vendors, products and usages by name", "usb_ids.h", "#![allow(dead_code)]\n\n" + body.lstrip("\n"))
 
 print("left out:")
 for what, count in left_out.items():

@@ -10,11 +10,12 @@ pub(crate) trait Backend: Sized {
     fn poll(&mut self) -> Vec<Event>;
 }
 
+#[cfg(any(ios, target_os = "macos"))]
+mod apple;
 #[cfg(desktop)]
 mod desktop;
 #[cfg(web)]
 mod web;
-mod pads;
 // (On the desktop these are for their tests: Android's map of keys and axes, and iOS's framework, which is macOS's
 // too.)
 #[cfg(any(android, test))]

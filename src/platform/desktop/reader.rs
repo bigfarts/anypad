@@ -1,10 +1,11 @@
 //! What the threads that read the controllers have in common: what they need to know, and their line to
 //! [`super::Gamepads`], which takes what they tell whenever the game polls, and tells them whose each controller is.
 
-use super::devices::{PadType, Twins, UsbId};
+use crate::devices::{self, PadType, System, UsbId};
+use crate::platform::desktop::roster::Twins;
 use super::hid::Half;
-use super::steam::Steam;
-use crate::platform::pads::Pad;
+use crate::platform::desktop::steam::Steam;
+use crate::pads::Pad;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::Duration;
@@ -27,7 +28,7 @@ pub(super) enum News {
     Found { bluetooth: bool, serial: String, half: Option<Half> },
     /// The system itself reads it as a joystick, and a HID driver here may read one of `twins` too, which is the same
     /// controller then. If a driver here was about to see, it is none of its.
-    Joystick { twins: Twins },
+    BySystem { twins: Twins },
     /// The controller is there, and this is what it holds.
     Holds(Pad),
     /// The controller has gone, and the device it was on hasn't.
@@ -91,6 +92,11 @@ pub(super) struct Reader {
 }
 
 impl Reader {
+    /// Whether a device is one to pass over, whatever it says it is.
+    pub fn leaves(&self, id: UsbId, version: u16, name: &str) -> bool {
+        devices::ignored(System::HERE, id, name) || self.steam.keeps(System::HERE, id, version)
+    }
+
     /// One, what its threads tell, and what they go on for as long as it is kept.
     pub fn new(steam: Steam) -> (Reader, Arc<Told>, Arc<()>) {
         let (told, wanting) = (Arc::new(Told::default()), Arc::new(()));

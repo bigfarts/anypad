@@ -6,11 +6,12 @@ mod against_sdl;
 
 use super::mappings::EVDEV;
 use super::{Ask, ready};
-use crate::platform::desktop::devices::{self, System, Twins, UsbId};
-use crate::platform::desktop::guid::Guid;
-use crate::platform::desktop::ids::*;
-use crate::platform::desktop::mapping::{DOWN, Input, LEFT, Mapping, Output, RIGHT, Span, UP};
-use crate::platform::desktop::numbered::{HIGH, LOW, Numbered};
+use crate::devices::{self, UsbId};
+use crate::platform::desktop::roster::Twins;
+use crate::mapping::guid::Guid;
+use crate::devices::ids::*;
+use crate::mapping::{DOWN, Input, LEFT, Mapping, Output, RIGHT, Span, UP};
+use crate::mapping::numbered::{HIGH, LOW, Numbered};
 use crate::platform::desktop::reader::{Line, News, Reader};
 use crate::platform::desktop::steam::Labels;
 use crate::{Axis, Button};
@@ -168,7 +169,7 @@ impl About {
             (0x3250, 0x1001 | 0x1002) => 0,
             _ => self.version,
         };
-        if devices::ignored(System::Linux, &reader.steam, self.id, version, name) {
+        if reader.leaves(self.id, version, name) {
             return Ok(());
         }
         let joystick = Joystick::new(device, &keys)?;
@@ -184,7 +185,7 @@ impl About {
         let line = reader.line();
         // (The program `xow` reads a controller over raw USB, and this is what it makes of it.)
         let is_xows = self.id == (VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_S) && version == 0 && self.name == "Xbox One S Controller";
-        line.tell(0, News::Joystick { twins: if is_xows { Twins::None } else { Twins::OfId(self.id) } });
+        line.tell(0, News::BySystem { twins: if is_xows { Twins::None } else { Twins::OfId(self.id) } });
         let (labels, slot) = (Labels::of(&reader.steam), self.slot);
         line.thread(move |line| {
             if let Err(why) = joystick.read(numbered, &line, labels, slot) {

@@ -4,9 +4,9 @@ use super::controller::LOOKS;
 use super::plain::run_lit;
 use super::{Controller, Gone, Info, Kind, place, press, sticks, triggers};
 use crate::Button::*;
-use crate::platform::desktop::devices::PadType;
-use crate::platform::desktop::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices::PadType;
+use crate::devices::ids::*;
+use crate::pads::Pad;
 
 pub(super) const WIRED: Kind = Kind { may_be: wired_may_be, run: wired };
 

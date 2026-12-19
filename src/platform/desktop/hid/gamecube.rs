@@ -3,8 +3,8 @@
 
 use super::{Controller, Gone, Kind, STICKS, TRIGGERS, bytes, press};
 use crate::Button::{self, *};
-use crate::platform::desktop::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices::ids::*;
+use crate::pads::Pad;
 use std::time::Duration;
 
 pub(super) const ADAPTER: Kind = Kind { may_be: |info, _| info.id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_GAMECUBE_ADAPTER), run: nintendos };

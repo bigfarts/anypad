@@ -5,14 +5,14 @@
 
 use super::mappings::DIRECT_INPUT;
 use super::{direct_input, xinput};
-use crate::platform::desktop::devices::{self, System};
+use crate::devices::{self, System};
 use crate::platform::desktop::hid::Info;
-use crate::platform::desktop::ids::*;
-use crate::platform::desktop::mapping::Mapping;
+use crate::devices::ids::*;
+use crate::mapping::Mapping;
 use crate::platform::desktop::oracle::{Dice, Differ, Oracle, named, needs, state};
 use crate::platform::desktop::reader::{News, Reader, Told};
 use crate::platform::desktop::steam::Steam;
-use crate::platform::pads::Pad;
+use crate::pads::Pad;
 use crate::{Axis, Button, EventKind};
 use std::ffi::{CString, c_char};
 use std::time::{Duration, Instant};
@@ -110,7 +110,7 @@ fn compare(what: &'static str, devices: impl Iterator<Item = Made>, dice: &mut D
                 _ => {}
             }
         }
-        let is_left = devices::ignored(System::Windows, &steam, made.info.id, 0, &made.info.product);
+        let is_left = devices::ignored(System::Windows, made.info.id, &made.info.product) || steam.keeps(System::Windows, made.info.id, 0);
         let ours = |made: &Made| {
             made_up(&made.line());
             (!is_left).then(|| direct_input::Asked::of(&made.info, &HSTRING::from(PATH.to_ascii_uppercase()))).flatten()

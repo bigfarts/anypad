@@ -27,9 +27,9 @@ pub(super) use controller::Otherwise;
 pub(super) use descriptor::usages;
 pub(super) use switch::Half;
 
-use super::devices::{self, PadType, UsbId};
-use super::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices::{self, PadType, UsbId};
+use crate::devices::ids::*;
+use crate::pads::Pad;
 use crate::{Axis, Button};
 use controller::{Controller, Gone};
 use descriptor::Usage;
@@ -108,7 +108,7 @@ impl Info {
     }
 
     fn pad_type(&self) -> PadType {
-        devices::pad_type_by_interface(self.id.0, self.interface, self.class).unwrap_or_else(|| devices::pad_type(self.id, Some(&self.name()), false))
+        pad_type_by_interface(self.id.0, self.interface, self.class).unwrap_or_else(|| devices::pad_type(self.id, Some(&self.name()), false))
     }
 
     /// Whether it says it is a joystick, which the system may read itself.
@@ -136,6 +136,16 @@ impl Info {
             VENDOR_NINTENDO if self.id.1 == PRODUCT_NINTENDO_GAMECUBE_ADAPTER => true,
             _ => is_joystick((page, usage)),
         }
+    }
+}
+
+/// A gamepad's type by its USB interface's class, subclass and protocol, which say so of one that speaks one of Xbox's
+/// protocols. Its ids needn't be known then.
+pub fn pad_type_by_interface(vendor: u16, interface: Option<u8>, class: (u8, u8, u8)) -> Option<PadType> {
+    match class {
+        (0xff, 93, 1 | 129) if super::makers::XBOX_360.contains(&vendor) => Some(PadType::Xbox360),
+        (0xff, 71, 208) if interface == Some(0) && super::makers::XBOX_ONE.contains(&vendor) => Some(PadType::XboxOne),
+        _ => None,
     }
 }
 
@@ -225,7 +235,7 @@ mod tests {
     use super::*;
 
     pub fn buttons(pad: &Pad) -> Vec<Button> {
-        crate::platform::pads::BUTTONS.into_iter().filter(|button| pad.held(*button)).collect()
+        crate::pads::BUTTONS.into_iter().filter(|button| pad.held(*button)).collect()
     }
 
     #[test]

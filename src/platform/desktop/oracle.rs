@@ -1,9 +1,9 @@
 //! SDL itself, for the tests to ask what it makes of the same controllers. `tools/against-sdl` makes the programs.
 
 use crate::Button;
-use crate::platform::desktop::guid::crc16;
-use crate::platform::desktop::mapping::{Input, Mapping};
-use crate::platform::pads::{AXES, Pad};
+use crate::mapping::guid::crc16;
+use crate::mapping::{Input, Mapping};
+use crate::pads::{AXES, Pad};
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 

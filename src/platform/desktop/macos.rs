@@ -1,15 +1,15 @@
 //! macOS's own part: its HID devices, through IOKit. One with no driver here is read by what IOKit makes of its reports
-//! ([`joystick`]), or by the GameController framework if that has one for it ([`game_controller`]).
+//! ([`iokit`]), or by the GameController framework if that has one for it ([`game_controller`]).
 
 #[cfg(test)]
 mod against_sdl;
 mod game_controller;
-mod joystick;
+mod iokit;
 #[rustfmt::skip]
 mod mappings;
 
 use super::hid::{Device, Info};
-use super::ids::*;
+use crate::devices::ids::*;
 use super::reader::Reader;
 use super::usb::Commands;
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFRunLoop, CFRunLoopMode, CFRunLoopRunResult, CFString, kCFRunLoopDefaultMode};
@@ -63,7 +63,7 @@ unsafe extern "C-unwind" fn found(context: *mut c_void, _result: IOReturn, _mana
     let (reader, device) = unsafe { (&*context.cast_const().cast::<Reader>(), device.as_ref()) };
     let service = Service::of(device);
     let info = info(device);
-    let otherwise = joystick::otherwise(reader, device, &info);
+    let otherwise = iokit::otherwise(reader, device, &info);
     reader.attach(info, move || Opened::new(service), otherwise);
 }
 

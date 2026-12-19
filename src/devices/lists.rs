@@ -1,6 +1,6 @@
 //! Devices with something particular about them. Made from SDL 3.4.14's SDL_joystick.c by tools/import-sdl.py (LICENSE-SDL.txt): change it there.
 
-use crate::platform::desktop::devices::UsbId;
+use crate::devices::UsbId;
 
 /// Xbox One controllers from before the share button.
 pub static OLD_XBOX_ONE: &[UsbId] = &[

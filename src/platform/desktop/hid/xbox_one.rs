@@ -4,9 +4,9 @@ use super::plain::{run, wide, wide_triggers};
 use super::descriptor::{Field, fields};
 use super::{Info, Kind, bytes, dpad, place, press, sticks};
 use crate::{Axis, Button, Button::*};
-use crate::platform::desktop::devices::{PadType, UsbId, lists};
-use crate::platform::desktop::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices::{PadType, UsbId, lists};
+use crate::devices::ids::*;
+use crate::pads::Pad;
 
 pub(super) const BLUETOOTH: Kind = Kind {
     may_be,

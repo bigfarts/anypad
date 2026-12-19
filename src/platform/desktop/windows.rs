@@ -9,9 +9,9 @@ mod direct_input;
 mod mappings;
 mod xinput;
 
-use super::devices::UsbId;
+use crate::devices::UsbId;
 use super::hid::{Device, Info};
-use super::ids::*;
+use crate::devices::ids::*;
 use super::reader::Reader;
 use super::usb::Commands;
 use std::collections::HashSet;

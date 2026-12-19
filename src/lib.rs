@@ -31,6 +31,12 @@
 //!
 //! A browser and a phone have no more buttons than [`Button::Guide`] and those before it and the d-pad's.
 
+// (A browser and a phone use less of it.)
+#[cfg_attr(not(desktop), allow(dead_code))]
+mod devices;
+#[cfg_attr(not(desktop), allow(dead_code))]
+mod mapping;
+mod pads;
 mod platform;
 
 use platform::Backend;

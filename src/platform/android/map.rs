@@ -2,7 +2,7 @@
 //! axes (`MotionEvent.AXIS_*`), as Android's standard layout has them for every gamepad. Apart from the backend
 //! (`android`) so that it builds, and is tested, anywhere.
 
-use crate::platform::pads::Pad;
+use crate::pads::Pad;
 use crate::{Axis, Button};
 
 /// What a gamepad key is: a button, or a trigger pressed (a pad with digital triggers' L2 and R2).

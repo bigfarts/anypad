@@ -4,19 +4,22 @@
 //! Each system's module has the ones known for it. One can come as a line of text too, which is how Steam gives a game
 //! its players' own: the device's [`Guid`], a name, and what gives what (`a:b0,dpup:h0.1,leftx:a0,`).
 
-use super::devices::lists;
-use super::guid::Guid;
+pub mod guid;
+pub mod numbered;
+
+use crate::devices::lists;
 use crate::{Axis, Button};
+use guid::Guid;
 use std::borrow::Cow;
 
 /// A hat's directions, which add up.
-pub(super) const UP: u8 = 1;
-pub(super) const RIGHT: u8 = 2;
-pub(super) const DOWN: u8 = 4;
-pub(super) const LEFT: u8 = 8;
+pub const UP: u8 = 1;
+pub const RIGHT: u8 = 2;
+pub const DOWN: u8 = 4;
+pub const LEFT: u8 = 8;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Mapping {
+pub struct Mapping {
     pub id: Guid,
     /// The CRC-16 of the device's name, where several devices share the id.
     pub crc: Option<u16>,
@@ -25,14 +28,14 @@ pub(super) struct Mapping {
 
 /// What a gamepad has.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Output {
+pub enum Output {
     Press(Button),
     Move(Axis, Span),
 }
 
 /// What a device has, by number.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Input {
+pub enum Input {
     Button(u8),
     /// A hat, in one of its directions.
     Hat(u8, u8),
@@ -43,7 +46,7 @@ pub(super) enum Input {
 
 /// The part of an axis's travel that counts.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Span {
+pub enum Span {
     Whole,
     /// From the middle to its high end.
     Upper,

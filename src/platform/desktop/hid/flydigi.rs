@@ -3,8 +3,8 @@
 use super::plain::{resting, run};
 use super::{Controller, Gone, Kind, bytes, dpad, place, press, sticks, triggers};
 use crate::Button::{self, *};
-use crate::platform::desktop::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices::ids::*;
+use crate::pads::Pad;
 use std::time::Duration;
 
 pub(super) const FLYDIGI: Kind = Kind {

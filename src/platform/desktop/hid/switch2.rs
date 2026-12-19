@@ -5,8 +5,8 @@
 use super::controller::LOOKS;
 use super::switch::lights;
 use super::{Controller, Gone, Half, Info, Kind, STICKS, TRIGGERS, bytes, place, press, trigger_buttons, twelves};
-use crate::platform::desktop::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices::ids::*;
+use crate::pads::Pad;
 use crate::{Axis, Button::*};
 use std::io;
 

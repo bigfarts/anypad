@@ -2,12 +2,12 @@
 //! attached twice is one gamepad, and so are two halves. One that the system reads as a joystick of its own is left to
 //! the HID driver it has here, if it has one.
 
-use super::devices::{PadType, Twins, UsbId};
+use crate::devices::{PadType, UsbId};
 use super::hid::Half;
-use super::ids::VENDOR_FLYDIGI_V2;
+use crate::devices::ids::*;
 use super::reader::{Key, News, Sent};
 use crate::Event;
-use crate::platform::pads::{Pad, Pads};
+use crate::pads::{Pad, Pads};
 
 #[derive(Default)]
 pub(super) struct Roster {
@@ -26,6 +26,37 @@ enum Made {
     OfTwo(Key, Key),
 }
 
+/// Which HID devices may be the same controller as one the system reads itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum Twins {
+    None,
+    /// One with the id the system has for it.
+    OfId(UsbId),
+    /// Any of some types.
+    OfTypes(&'static [PadType]),
+    /// Any with one of these ids.
+    OfIds(&'static [UsbId]),
+}
+
+impl Twins {
+    pub fn have(self, (hid, pad_type): (UsbId, PadType)) -> bool {
+        match self {
+            Twins::None => false,
+            Twins::OfTypes(types) => types.contains(&pad_type),
+            Twins::OfIds(ids) => ids.contains(&hid),
+            // (A system's driver may have an id of its own for all it drives, or for a controller on a receiver.)
+            Twins::OfId((VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_XBOXGIP_CONTROLLER)) if pad_type == PadType::XboxOne => true,
+            Twins::OfId((VENDOR_MICROSOFT, PRODUCT_XBOX360_XUSB_CONTROLLER))
+                if hid.1 == PRODUCT_XBOX360_WIRELESS_RECEIVER || matches!(pad_type, PadType::Xbox360 | PadType::XboxOne) =>
+            {
+                true
+            }
+            Twins::OfId(id) => id == hid,
+        }
+    }
+}
+
 struct Controller {
     key: Key,
     bluetooth: bool,
@@ -36,19 +67,19 @@ struct Controller {
     /// The other half, if it has one.
     partner: Option<Key>,
     /// Which HID devices it may be, if it is the system that reads it.
-    joystick: Option<Twins>,
+    by_system: Option<Twins>,
     /// Whether it was read here too, over HID. It is about to go as that has.
     was_twin: bool,
 }
 
 impl Roster {
     pub fn take(&mut self, Sent { key, news }: Sent) {
-        let controller = Controller { key, bluetooth: false, serial: String::new(), half: None, pad: None, partner: None, joystick: None, was_twin: false };
+        let controller = Controller { key, bluetooth: false, serial: String::new(), half: None, pad: None, partner: None, by_system: None, was_twin: false };
         match news {
             News::Tried { id, pad_type } => self.tried.push((key.0, (id, pad_type), false)),
-            News::Joystick { twins } => {
+            News::BySystem { twins } => {
                 self.tried.retain(|(tried, ..)| *tried != key.0);
-                self.controllers.push(Controller { joystick: Some(twins), ..controller });
+                self.controllers.push(Controller { by_system: Some(twins), ..controller });
             }
             News::Found { bluetooth, serial, half } => {
                 self.tried.iter_mut().filter(|(tried, ..)| *tried == key.0).for_each(|(.., found)| *found = true);
@@ -101,10 +132,10 @@ impl Roster {
         here.next().filter(|_| here.next().is_none())
     }
 
-    /// How many the system reads as joysticks, shown or not.
+    /// How many the system reads itself, shown or not.
     #[cfg(all(test, target_os = "linux"))]
-    pub fn joysticks(&self) -> usize {
-        self.controllers.iter().filter(|controller| controller.joystick.is_some()).count()
+    pub fn by_system(&self) -> usize {
+        self.controllers.iter().filter(|controller| controller.by_system.is_some()).count()
     }
 
     /// Whether a controller on Bluetooth is plugged in too. It is there twice then, and is read over USB.
@@ -114,7 +145,7 @@ impl Roster {
 
     /// Whether a driver here reads what the system reads as a joystick, or is about to see whether it does.
     fn is_tried(&self, controller: &Controller) -> bool {
-        let Some(twins) = controller.joystick else { return false };
+        let Some(twins) = controller.by_system else { return false };
         self.tried.iter().any(|(key, hid, found)| {
             // (Flydigi's are read over HID only while their own program lets them, and are Xbox 360 controllers else.)
             let reads = || hid.0.0 != VENDOR_FLYDIGI_V2 || self.controllers.iter().any(|other| other.key.0 == *key && other.pad.is_some());
@@ -242,17 +273,17 @@ mod tests {
         };
         let holds = || News::Holds(Pad::default());
         let (id, pad_type) = ((0x054c, 0x0ce6), PadType::Ps5);
-        assert_eq!([take(1, News::Joystick { twins: Twins::OfId(id) }), take(1, holds())], [vec![], vec![Connected]]);
+        assert_eq!([take(1, News::BySystem { twins: Twins::OfId(id) }), take(1, holds())], [vec![], vec![Connected]]);
         assert_eq!(take(2, News::Tried { id: (0x054c, 0x05c4), pad_type }), [], "another device");
         assert_eq!(take(3, News::Tried { id, pad_type }), [Disconnected]);
         assert_eq!(take(1, News::Holds(pressed(Button::South))), []);
         assert_eq!(take(3, News::Gone), [Connected, Pressed(Button::South)]);
         take(4, News::Tried { id, pad_type });
         assert_eq!([take(4, found(false, "", None)), take(4, holds())], [vec![], vec![Connected]]);
-        assert_eq!([take(5, News::Joystick { twins: Twins::OfId(id) }), take(5, holds())], [[], []], "one that came later");
+        assert_eq!([take(5, News::BySystem { twins: Twins::OfId(id) }), take(5, holds())], [[], []], "one that came later");
         assert_eq!(take(4, News::Gone), [Disconnected]);
         assert_eq!([take(1, News::Gone), take(5, News::Gone)], [[], []]);
-        assert_eq!([take(6, News::Joystick { twins: Twins::OfId(id) }), take(6, holds())], [vec![], vec![Connected]], "attached again, where it can't be opened");
+        assert_eq!([take(6, News::BySystem { twins: Twins::OfId(id) }), take(6, holds())], [vec![], vec![Connected]], "attached again, where it can't be opened");
     }
 
     /// Each controller of a device comes and goes by itself, and all go with it.

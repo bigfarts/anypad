@@ -4,9 +4,9 @@ use super::plain::{run, run_lit};
 use super::playstation::may_say_so;
 use super::{Controller, Gone, Kind, bytes, dpad, press, stick, sticks, trigger_buttons, triggers};
 use crate::Button::*;
-use crate::platform::desktop::devices::PadType;
-use crate::platform::desktop::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices::PadType;
+use crate::devices::ids::*;
+use crate::pads::Pad;
 use std::time::Duration;
 
 pub(super) const DUALSHOCK_3: Kind = Kind {

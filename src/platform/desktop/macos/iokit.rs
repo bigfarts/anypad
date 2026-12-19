@@ -3,12 +3,13 @@
 
 use super::mappings::IOKIT;
 use super::{LOOKS, Opened, game_controller, number};
-use crate::platform::desktop::devices::{self, Kind, System, Twins};
-use crate::platform::desktop::guid::{Guid, bus};
+use crate::devices::{self, Kind};
+use crate::platform::desktop::roster::Twins;
+use crate::mapping::guid::{Guid, bus};
 use crate::platform::desktop::hid::{Device, Info, Otherwise, is_joystick};
-use crate::platform::desktop::ids::*;
-use crate::platform::desktop::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
-use crate::platform::desktop::numbered::{HIGH, LOW, Numbered};
+use crate::devices::ids::*;
+use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
+use crate::mapping::numbered::{HIGH, LOW, Numbered};
 use crate::platform::desktop::reader::{Line, News, Reader};
 use crate::platform::desktop::steam::Labels;
 use objc2_core_foundation::{CFArray, CFRetained};
@@ -27,7 +28,7 @@ pub(super) fn otherwise(reader: &Reader, device: &IOHIDDevice, info: &Info) -> O
     }
     let (id, mut labels) = (info.id, Labels::of(&reader.steam));
     Some(Box::new(move |mut device: Opened, line: &Line| {
-        line.tell(0, News::Joystick { twins: Twins::OfId(id) });
+        line.tell(0, News::BySystem { twins: Twins::OfId(id) });
         if let Err(why) = read(&mut device, id == NACON_UNLIMITED, &mapping, || labels.now(|| slot), line, id) {
             log::debug!("gamepad: a joystick is gone: {why}");
         }
@@ -43,7 +44,7 @@ pub(super) fn mapping(reader: &Reader, info: &Info, first: (u16, u16)) -> Option
     if !is_joystick(first) || (devices::kind(info.id) == Kind::XboxOne && !info.driver_360) {
         return None;
     }
-    if devices::ignored(System::MacOs, &reader.steam, info.id, info.version, &info.name()) {
+    if reader.leaves(info.id, info.version, &info.name()) {
         return None;
     }
     let guid = Guid::new(bus::USB, (info.id.0, info.id.1, info.version), Some(&info.maker), Some(&info.product), 0, 0);

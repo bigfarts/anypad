@@ -1,15 +1,18 @@
 //! The controllers that speak one of Xbox's protocols, which Windows reads itself: up to four, each in a slot.
 
 use super::mappings::XINPUT;
-use crate::platform::desktop::devices::{self, System, Twins, UsbId};
-use crate::platform::desktop::guid::{Guid, bus};
-use crate::platform::desktop::ids::*;
-use crate::platform::desktop::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
-use crate::platform::desktop::numbered::{LOW, Numbered};
+use crate::devices::UsbId;
+use crate::platform::desktop::roster::Twins;
+use crate::mapping::guid::{Guid, bus};
+use crate::devices::ids::*;
+use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
+use crate::mapping::numbered::{LOW, Numbered};
 use crate::platform::desktop::reader::{Line, News, Reader};
 use crate::platform::desktop::steam::Labels;
 #[cfg(test)]
-use crate::platform::{desktop::steam::Steam, pads::Pad};
+use crate::pads::Pad;
+#[cfg(test)]
+use crate::platform::desktop::steam::Steam;
 use std::mem::transmute;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -141,7 +144,7 @@ impl Controller {
             Some(about) if !wireless(&about) => ((about.vendor, about.product), about.version),
             about => ((VENDOR_MICROSOFT, PRODUCT_XBOX360_XUSB_CONTROLLER), about.map_or(0, |about| about.version)),
         };
-        if devices::ignored(System::Windows, &reader.steam, id, version, &name) {
+        if reader.leaves(id, version, &name) {
             return None;
         }
         let guid = Guid::new(bus::USB, (id.0, id.1, version), None, Some(&name), b'x', kind.0);
@@ -154,7 +157,7 @@ impl Controller {
     /// Read it till it is gone, or not wanted.
     fn read(mut self, line: &Line) {
         let mut held = self.numbered.pad();
-        line.tell(0, News::Joystick { twins: Twins::OfId(self.id) });
+        line.tell(0, News::BySystem { twins: Twins::OfId(self.id) });
         line.tell(0, News::Holds(held));
         while line.wanted() && self.look() {
             if self.numbered.pad() != held {

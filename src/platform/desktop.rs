@@ -6,19 +6,14 @@
 //! [`usb`]. Each device has a thread, which tells of it ([`reader`]), and [`roster`] makes gamepads of what they tell and
 //! numbers them, for those that have lights to show whose they are.
 
-mod devices;
 #[cfg(all(test, target_os = "linux"))]
 mod emulated;
-mod guid;
 mod hid;
-#[rustfmt::skip]
-mod ids;
+mod makers;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-mod mapping;
-mod numbered;
 #[cfg(test)]
 mod oracle;
 mod reader;

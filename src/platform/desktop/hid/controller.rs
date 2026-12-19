@@ -3,9 +3,9 @@
 //! waits for its controller, and neither the game nor another controller does.
 
 use super::{DRIVERS, Half, Info, SETTLES};
-use crate::platform::desktop::devices::{self, PadType, System};
+use crate::devices::PadType;
 use crate::platform::desktop::reader::{Changed, Line, News, Reader};
-use crate::platform::pads::Pad;
+use crate::pads::Pad;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -188,7 +188,7 @@ impl Reader {
     pub fn attach<D: Device + 'static>(&self, info: Info, open: impl FnOnce() -> io::Result<D> + Send + 'static, otherwise: Option<Otherwise<D>>) {
         let name = info.name();
         log::debug!("gamepad: a device: {name}, {:04x}:{:04x}, usages {:02x?}", info.id.0, info.id.1, info.usages);
-        if devices::ignored(System::HERE, &self.steam, info.id, info.version, &name) {
+        if self.leaves(info.id, info.version, &name) {
             return;
         }
         let pad_type = info.pad_type();
@@ -373,7 +373,7 @@ pub(super) mod bench {
                     News::Holds(held) => *pad = Some(held),
                     News::Away => *pad = None,
                     News::Gone => self.pads = [None; 4],
-                    News::Tried { .. } | News::Joystick { .. } => {}
+                    News::Tried { .. } | News::BySystem { .. } => {}
                 }
             }
             self.pad = self.pads[0];
@@ -415,8 +415,9 @@ mod tests {
     use super::bench::{Bench, Script};
     use super::*;
     use crate::Button;
-    use crate::platform::desktop::devices::{Twins, UsbId};
-    use crate::platform::desktop::ids::*;
+    use crate::devices::{UsbId};
+use crate::platform::desktop::roster::Twins;
+    use crate::devices::ids::*;
     use crate::platform::desktop::steam::Steam;
     use std::sync::mpsc::channel;
 
@@ -476,13 +477,13 @@ mod tests {
         for id in [(0x1234, 0x5678), (VENDOR_SONY, 0x7fff)] {
             let reads = reads.clone();
             let otherwise = move |_, line: &Line| {
-                line.tell(0, News::Joystick { twins: Twins::None });
+                line.tell(0, News::BySystem { twins: Twins::None });
                 let _ = reads.send(());
             };
             reader.attach(Info { id, ..Info::default() }, || Ok(Silent), Some(Box::new(otherwise)));
             read.recv().unwrap();
         }
-        let joysticks = told.take().iter().filter(|sent| sent.news == News::Joystick { twins: Twins::None }).count();
+        let joysticks = told.take().iter().filter(|sent| sent.news == News::BySystem { twins: Twins::None }).count();
         assert_eq!(joysticks, 2);
     }
 

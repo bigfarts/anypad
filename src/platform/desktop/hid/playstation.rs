@@ -1,9 +1,9 @@
 //! The PlayStation 4's and 5's controllers, and the many made like them: pads, arcade sticks and guitars.
 
 use super::{Controller, Gone, Kind, QUIET, address, bytes, crc32, dpad, press, stick, sticks};
-use crate::platform::desktop::devices::{PadType, UsbId};
-use crate::platform::desktop::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices::{PadType, UsbId};
+use crate::devices::ids::*;
+use crate::pads::Pad;
 use crate::{Axis, Button};
 use std::time::Duration;
 

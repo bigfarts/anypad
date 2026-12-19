@@ -9,9 +9,9 @@ use super::plain::wide_triggers;
 use super::{Controller, Gone, Info, Kind, bytes, place, press, stick, sticks, trigger_buttons};
 use crate::Axis::{RightX, RightY, TriggerLeft, TriggerRight};
 use crate::Button::*;
-use crate::platform::desktop::devices::{PadType, UsbId, lists};
-use crate::platform::desktop::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices::{PadType, UsbId, lists};
+use crate::devices::ids::*;
+use crate::pads::Pad;
 use std::time::{Duration, Instant};
 
 pub(super) const GIP: Kind = Kind { may_be, run };

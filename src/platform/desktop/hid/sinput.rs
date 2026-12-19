@@ -3,8 +3,8 @@
 
 use super::plain::run_lit;
 use super::{Controller, Gone, Kind, TRIGGERS, address, bytes, place, trigger_buttons};
-use crate::platform::desktop::ids::*;
-use crate::platform::pads::Pad;
+use crate::devices::ids::*;
+use crate::pads::Pad;
 use crate::{Axis, Button, Button::*};
 use std::time::Duration;
 
