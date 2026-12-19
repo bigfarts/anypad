@@ -122,6 +122,30 @@ impl Info {
         self
     }
 
+    /// What type it is, if its id doesn't say.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub(crate) fn typed(mut self, pad_type: PadType) -> Info {
+        if self.pad_type == PadType::Standard {
+            (self.pad_type, self.labels) = (pad_type, Labels::of(pad_type));
+        }
+        self
+    }
+
+    /// With these buttons too.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub(crate) fn with(mut self, buttons: &[Button]) -> Info {
+        self.buttons.extend(buttons);
+        self.buttons.sort_by_key(|button| *button as usize);
+        self
+    }
+
+    /// With a gyroscope and an accelerometer, which say something so many times a second.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub(crate) fn sensing(mut self, rate: f32) -> Info {
+        self.sensors = [Sensor::Gyroscope, Sensor::Accelerometer].map(|sensor| SensorInfo { sensor, rate }).into();
+        self
+    }
+
     /// See [`Gamepad::label`].
     pub fn label(&self, button: Button) -> Option<Label> {
         use Label::*;

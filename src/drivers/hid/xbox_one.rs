@@ -1,12 +1,15 @@
 //! The Xbox One's and Series X's controllers over Bluetooth. Over USB they don't speak HID ([`super::gip`]).
 
-use super::plain::{run, wide, wide_triggers};
+use super::controller::Said;
 use super::descriptor::{Field, fields};
-use super::{Listed, Kind, bytes, dpad, place, press, sticks};
+use super::plain::{Plain, run, wide, wide_triggers};
+use super::{Controller, Kind, Listed, bytes, dpad, place, press, sticks};
 use crate::{Axis, Button, Button::*};
 use crate::devices::{PadType, UsbId, lists};
 use crate::devices::ids::*;
+use crate::gamepad::{Ask, Battery, Info, Power};
 use crate::pads::Pad;
+use std::time::{Duration, Instant};
 
 pub(super) const BLUETOOTH: Kind = Kind {
     may_be,
@@ -15,13 +18,99 @@ pub(super) const BLUETOOTH: Kind = Kind {
         let (elite, share) = (ELITE.contains(&id), !lists::OLD_XBOX_ONE.contains(&id));
         // (They have their reports as they do whatever system they talk to, but for Linux, which may put them together
         // anew, and says how.)
-        if let Some(mut described) = Described::new(fields(&controller.listed.descriptor), elite, share) {
-            return run(controller, None, None, |pad, report| described.held(pad, report));
-        }
-        let mut reports = Reports { elite, share, guide_apart: false };
-        run(controller, None, None, |pad, report| reports.held(pad, report))
+        let reports = match Described::new(fields(&controller.listed.descriptor), elite, share) {
+            Some(described) => Reports::Described(described),
+            None => Reports::Usual(Usual { elite, share, guide_apart: false }),
+        };
+        let more = [(elite, &PADDLES.map(|(_, button)| button)[..]), (share, &[Misc1])];
+        let more: Vec<Button> = more.into_iter().filter(|(has, _)| *has).flat_map(|(_, buttons)| buttons).copied().collect();
+        // (Other makers' triggers buzz at most.)
+        let info = Info { rumble: true, trigger_rumble: id.0 == VENDOR_MICROSOFT, ..controller.info().with(&more) };
+        run(controller, info, None, Bluetooth { reports, motors: Motors::new(Duration::from_millis(50)) })
     },
 };
+
+struct Bluetooth {
+    reports: Reports,
+    motors: Motors,
+}
+
+/// How its reports are read.
+enum Reports {
+    Usual(Usual),
+    Described(Described),
+}
+
+impl Plain for Bluetooth {
+    fn read(&mut self, report: &[u8], _: Duration, Said { pad, .. }: &mut Said) -> Option<()> {
+        match &mut self.reports {
+            Reports::Usual(reports) => reports.held(pad, report),
+            Reports::Described(reports) => reports.held(pad, report),
+        }
+    }
+
+    fn does(&mut self, controller: &mut Controller, ask: Ask) {
+        match ask {
+            Ask::Rumble(..) => self.motors.take(&ask),
+            Ask::RumbleTriggers(..) if controller.listed.id.0 == VENDOR_MICROSOFT => self.motors.take(&ask),
+            _ => return,
+        }
+        self.wakes(controller);
+    }
+
+    fn wakes(&mut self, controller: &mut Controller) {
+        if let Some([left, right, low, high]) = self.motors.next(controller) {
+            // (For as long as it goes on, and so many times.)
+            controller.send(&[0x03, 0x0f, left, right, low, high, 0xff, 0, 0xeb]);
+        }
+    }
+}
+
+/// A controller's four motors, which are told all at once, and not too often.
+pub(super) struct Motors {
+    /// The triggers', and then those for low and high sounds, in percent.
+    strengths: [u8; 4],
+    is_new: bool,
+    /// How long they have to be left after they were told something, and till when that is.
+    left_for: Duration,
+    left_till: Option<Instant>,
+}
+
+impl Motors {
+    pub fn new(left_for: Duration) -> Motors {
+        Motors { strengths: [0; 4], is_new: false, left_for, left_till: None }
+    }
+
+    pub fn take(&mut self, ask: &Ask) {
+        let (at, strengths) = match ask {
+            Ask::RumbleTriggers(strengths, _) => (0, strengths),
+            Ask::Rumble(strengths, _) => (2, strengths),
+            _ => return,
+        };
+        self.strengths[at..at + 2].copy_from_slice(&strengths.map(|strength| (strength / 655) as u8));
+        self.is_new = true;
+    }
+
+    /// What to tell them now, if it is new. If they have to be left yet, the controller wakes then.
+    pub fn next(&mut self, controller: &mut Controller) -> Option<[u8; 4]> {
+        if !self.is_new {
+            return None;
+        }
+        let now = controller.now();
+        if let Some(till) = self.left_till.filter(|till| now < *till) {
+            controller.wakes = Some(till);
+            return None;
+        }
+        (self.is_new, self.left_till) = (false, Some(now + self.left_for));
+        Some(self.strengths)
+    }
+}
+
+/// What its battery says of itself.
+fn battery(said: u8) -> Battery {
+    let power = if said & 0x0c == 0 { Power::Charging } else { Power::Battery };
+    Battery { power, percent: Some([10, 40, 70, 100][usize::from(said & 3)]) }
+}
 
 const ELITE: [UsbId; 2] =
     [(VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_ELITE_SERIES_2_BLUETOOTH), (VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_ELITE_SERIES_2_BLE)];
@@ -48,7 +137,7 @@ fn may_be(info: &Listed, pad_type: PadType) -> bool {
 
 const PADDLES: [(u8, Button); 4] = [(0x01, RightPaddle1), (0x02, RightPaddle2), (0x04, LeftPaddle1), (0x08, LeftPaddle2)];
 
-struct Reports {
+struct Usual {
     /// Whether it has paddles.
     elite: bool,
     /// Whether it has a share button.
@@ -57,11 +146,15 @@ struct Reports {
     guide_apart: bool,
 }
 
-impl Reports {
+impl Usual {
     fn held(&mut self, pad: &mut Pad, report: &[u8]) -> Option<()> {
         if let [2, guide, ..] = report {
             self.guide_apart = true;
             press(pad, *guide, &[(0x01, Guide)]);
+            return Some(());
+        }
+        if let [4, left, ..] = report {
+            pad.set_battery(battery(*left));
             return Some(());
         }
         let [1, places @ .., around, first, second] = bytes::<16>(report, 0)? else { return None };
@@ -112,6 +205,7 @@ enum Says {
     /// Which profile is in use.
     Profile,
     Paddles,
+    Battery,
 }
 
 /// Reports read by what their descriptor says they have.
@@ -164,6 +258,7 @@ impl Described {
                 ((USAGEPAGE_CONSUMER, USAGE_CONSUMER_RECORD), _) if share => Says::Button(Misc1),
                 ((USAGEPAGE_CONSUMER, USAGE_CONSUMER_ORDER_MOVIE), _) => Says::Profile,
                 ((USAGEPAGE_CONSUMER, USAGE_CONSUMER_ASSIGN_SELECTION), _) if elite => Says::Paddles,
+                ((USAGEPAGE_DEVICE_CONTROLS, USAGE_DEVICE_CONTROLS_BATTERY_STRENGTH), _) => Says::Battery,
                 _ => return None,
             })
         };
@@ -187,6 +282,7 @@ impl Described {
                     pad.set(button, said != 0);
                 }
                 Says::Profile => self.own = said == 0,
+                Says::Battery => pad.set_battery(battery(said as u8)),
                 Says::Paddles => press(pad, if self.own { said as u8 } else { 0 }, &PADDLES),
             }
         }

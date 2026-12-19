@@ -4,7 +4,8 @@ use crate::Button;
 #[cfg(target_os = "macos")]
 use crate::devices::{PadType, UsbId};
 #[cfg(target_os = "macos")]
-use crate::gamepad::Info;
+use crate::gamepad::{Connection, Info, Label, Light};
+use crate::gamepad::{Battery, Finger, Power, Sensed, Sensor};
 #[cfg(target_os = "macos")]
 use crate::mapping::guid::Guid;
 use crate::mapping::guid::crc16;
@@ -12,6 +13,7 @@ use crate::mapping::{Input, Mapping};
 use crate::pads::{AXES, Pad};
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::Duration;
 
 /// SDL's buttons, in its order.
 const BUTTONS: [Button; 26] = [
@@ -70,20 +72,94 @@ impl Dice {
     }
 }
 
-/// What a gamepad holds, if there is one: its buttons in SDL's order, and its axes.
-pub type State = Option<(Vec<Button>, [i32; 6])>;
+/// What a gamepad holds, if there is one.
+pub type State = Option<Held>;
 
-pub fn state(pad: &Pad) -> (Vec<Button>, [i32; 6]) {
-    (BUTTONS.into_iter().filter(|button| pad.held(*button)).collect(), AXES.map(|axis| (pad.axis(axis) * 32767.0).round() as i32))
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Held {
+    /// In SDL's order.
+    pub buttons: Vec<Button>,
+    pub axes: [i32; 6],
+    pub battery: Battery,
+    /// The fingers on its touchpads, by which touchpad's and which of its own each is.
+    pub fingers: Vec<(u8, u8, Finger)>,
+    /// What its sensors have felt since the last.
+    pub felt: Vec<Sensed>,
+}
+
+/// SDL's sensors, by their numbers from 1.
+const SENSORS: [Sensor; 6] = [
+    Sensor::Accelerometer,
+    Sensor::Gyroscope,
+    Sensor::LeftAccelerometer,
+    Sensor::LeftGyroscope,
+    Sensor::RightAccelerometer,
+    Sensor::RightGyroscope,
+];
+
+pub fn state(pad: &Pad) -> Held {
+    let fingers = (0..2).flat_map(|touchpad| (0..2).map(move |finger| (touchpad, finger)));
+    Held {
+        buttons: BUTTONS.into_iter().filter(|button| pad.held(*button)).collect(),
+        axes: AXES.map(|axis| (pad.axis(axis) * 32767.0).round() as i32),
+        battery: pad.battery(),
+        fingers: fingers.filter_map(|(touchpad, finger)| Some((touchpad, finger, pad.finger(touchpad, finger)?))).collect(),
+        felt: Vec::new(),
+    }
 }
 
 /// Whether two are the same, but for what SDL cuts off and this rounds.
 pub fn same(sdl: &State, ours: &State) -> bool {
     match (sdl, ours) {
-        (Some((held, axes)), Some((our_held, our_axes))) => held == our_held && axes.iter().zip(our_axes).all(|(sdl, ours)| sdl.abs_diff(*ours) <= 1),
+        (Some(sdl), Some(ours)) => {
+            sdl.buttons == ours.buttons && sdl.axes.iter().zip(&ours.axes).all(|(sdl, ours)| sdl.abs_diff(*ours) <= 1) && sdl.same_besides(ours)
+        }
         (None, None) => true,
         _ => false,
     }
+}
+
+impl Held {
+    /// Whether the batteries and the fingers are the same.
+    pub fn same_besides(&self, ours: &Held) -> bool {
+        let fingers = |held: &Held| held.fingers.iter().map(|(touchpad, finger, _)| (*touchpad, *finger)).collect::<Vec<_>>();
+        self.battery == ours.battery
+            && fingers(self) == fingers(ours)
+            && self.fingers.iter().zip(&ours.fingers).all(|((.., sdl), (.., ours))| near([sdl.x, sdl.y, sdl.pressure], [ours.x, ours.y, ours.pressure]))
+    }
+
+    /// What SDL's words for one say.
+    fn read(line: &str) -> State {
+        let mut words = line.split(' ');
+        let held = u32::from_str_radix(words.next().filter(|held| *held != "-")?, 16).unwrap();
+        let buttons = BUTTONS.into_iter().enumerate().filter(|(bit, _)| held >> bit & 1 != 0).map(|(_, button)| button).collect();
+        let mut state = Held { buttons, axes: std::array::from_fn(|_| words.next().unwrap().parse().unwrap()), ..Held::default() };
+        for word in words {
+            let (kind, numbers) = word.split_at(1);
+            let numbers: Vec<f64> = numbers.split(',').map(|number| number.parse().unwrap()).collect();
+            let [a, b, c] = std::array::from_fn(|at| numbers.get(at + 1).copied().unwrap_or_default() as f32);
+            match kind {
+                "b" => {
+                    let power = [Power::Unknown, Power::Battery, Power::Wired, Power::Charging, Power::Charged][numbers[0] as usize];
+                    // (It says something of one that isn't there too.)
+                    let percent = matches!(power, Power::Battery | Power::Charging | Power::Charged).then(|| numbers[1].min(100.0) as u8);
+                    state.battery = Battery { power, percent };
+                }
+                "f" => state.fingers.push((numbers[0] as u8, numbers[1] as u8, Finger { x: b, y: c, pressure: numbers[4] as f32 })),
+                "s" => {
+                    let at = word.rsplit(',').next().unwrap().parse().unwrap();
+                    state.felt.push(Sensed { sensor: SENSORS[numbers[0] as usize - 1], felt: [a, b, c], at: Duration::from_nanos(at) });
+                }
+                _ => panic!("{line}"),
+            }
+        }
+        Some(state)
+    }
+}
+
+/// Whether numbers are the same, but for the last digits.
+pub fn near(sdl: [f32; 3], ours: [f32; 3]) -> bool {
+    sdl.into_iter().zip(ours).all(|(sdl, ours)| (sdl - ours).abs() <= 1e-4 + sdl.abs() * 1e-4)
 }
 
 /// How many buttons, axes and hats a device has at least that a mapping is for.
@@ -187,36 +263,75 @@ impl Oracle {
     }
 
     pub fn answer(&mut self) -> State {
-        let line = self.answers.next().expect("the oracle has stopped").unwrap();
-        let mut words = line.split(' ');
-        let held = u32::from_str_radix(words.next().filter(|held| *held != "-")?, 16).unwrap();
-        let held = BUTTONS.into_iter().enumerate().filter(|(bit, _)| held >> bit & 1 != 0).map(|(_, button)| button).collect();
-        Some((held, std::array::from_fn(|_| words.next().unwrap().parse().unwrap())))
+        Held::read(&self.line())
+    }
+
+    fn line(&mut self) -> String {
+        self.answers.next().expect("the oracle has stopped").unwrap()
     }
 
     pub fn ask(&mut self, line: &str) -> State {
+        Held::read(&self.say(line))
+    }
+
+    /// Tell it something, and have its answer as it is.
+    pub fn say(&mut self, line: &str) -> String {
         writeln!(self.ask.as_ref().unwrap(), "{line}").unwrap();
-        self.answer()
+        self.line()
     }
 
     /// What SDL says the gamepad is: its id for mappings, its vendor and product, its type and its name.
     #[cfg(target_os = "macos")]
     pub fn about(&mut self) -> About {
-        writeln!(self.ask.as_ref().unwrap(), "about").unwrap();
-        let line = self.answers.next().expect("the oracle has stopped").unwrap();
+        let line = self.say("about");
         let fields: Vec<&str> = line.split('\t').collect();
         let [guid, vendor, product, pad_type, name] = fields[..] else { panic!("{line}") };
         let number = |text| u16::from_str_radix(text, 16).unwrap();
         About { guid: Guid::parse(guid), id: (number(vendor), number(product)), pad_type: pad_type.into(), name: name.into() }
     }
 
-    /// What SDL has sent the controller since this was last asked.
-    pub fn sent(&mut self) -> Vec<Vec<u8>> {
-        writeln!(self.ask.as_ref().unwrap(), "l").unwrap();
-        let line = self.answers.next().expect("the oracle has stopped").unwrap();
-        let bytes = |word: &str| word.as_bytes().chunks(2).map(|two| u8::from_str_radix(std::str::from_utf8(two).unwrap(), 16).unwrap()).collect();
-        line.split_whitespace().map(bytes).collect()
-    }
+}
+
+/// All that SDL says a gamepad is, as it says it (tools/against-sdl/state.h).
+#[cfg(target_os = "macos")]
+pub fn in_words(info: &Info) -> String {
+    let bit = |has: bool| if has { '1' } else { '0' };
+    let can = [info.rumble, info.trigger_rumble, info.light == Light::White, info.light == Light::Color, info.player_light].map(bit);
+    let connection = match info.connection {
+        Connection::Unknown => 0,
+        Connection::Wired => 1,
+        Connection::Wireless => 2,
+    };
+    let sensors = SENSORS.into_iter().zip(1..).filter_map(|(sensor, number)| {
+        let rate = info.sensors.iter().find(|has| has.sensor == sensor)?.rate;
+        Some(format!("{number}:{rate:.1} "))
+    });
+    let bits = |has: &mut dyn Iterator<Item = bool>| has.enumerate().fold(0, |all, (at, has)| all | u32::from(has) << at);
+    let labels = [Button::South, Button::East, Button::West, Button::North].map(|button| match info.label(button).unwrap() {
+        Label::A => "1 ",
+        Label::B => "2 ",
+        Label::X => "3 ",
+        Label::Y => "4 ",
+        Label::Cross => "5 ",
+        Label::Circle => "6 ",
+        Label::Square => "7 ",
+        Label::Triangle => "8 ",
+    });
+    [
+        info.name.clone(),
+        type_name(info.pad_type),
+        format!("{:x}\t{:x}\t{:x}\t{:x}", info.vendor, info.product, info.version, info.firmware),
+        info.guid.0.iter().map(|byte| format!("{byte:02x}")).collect(),
+        info.serial.clone().unwrap_or_default(),
+        connection.to_string(),
+        can.into_iter().collect(),
+        info.touchpads.iter().map(|fingers| format!("{fingers} ")).collect(),
+        sensors.collect(),
+        format!("{:x}", bits(&mut BUTTONS.iter().map(|button| info.buttons.contains(button)))),
+        format!("{:x}", bits(&mut AXES.iter().map(|axis| info.axes.contains(axis)))),
+        labels.concat(),
+    ]
+    .join("\t")
 }
 
 /// It stops when nothing more is asked.

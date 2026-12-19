@@ -202,7 +202,7 @@ fn dualshock_4(controller: &mut Controller) -> Result<(), Gone> {
                 // (If it has gone, the next read says so.)
                 let _ = controller.write(&dualshock_4s_light(player, sony, bluetooth));
             }
-            Heard::Asked(..) => {}
+            Heard::Asked(..) | Heard::Time => {}
             Heard::Nothing if dongle => controller.away(),
             Heard::Nothing if bluetooth && reports.whole_reports => nudge(controller, [0x11, 0xc0]),
             // (One without whole reports may just have nothing new: the 8BitDo Zero 2 says only what changes.)
@@ -321,7 +321,7 @@ fn dualsense(controller: &mut Controller) -> Result<(), Gone> {
                     let _ = controller.write(&dualsenses_lights(lights, new, bluetooth));
                 }
             }
-            Heard::Asked(..) => {}
+            Heard::Asked(..) | Heard::Time => {}
             Heard::Nothing if !shows(reports.whole_reports) => controller.away(),
             Heard::Nothing if bluetooth => nudge(controller, [0x31, 0x02]),
             Heard::Nothing => {}

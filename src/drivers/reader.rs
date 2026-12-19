@@ -7,7 +7,7 @@ use super::steam::Steam;
 use crate::devices::{self, PadType, System, UsbId};
 use crate::gamepad::{Ask, Info, Sensed};
 use crate::pads::Pad;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -210,13 +210,11 @@ impl Line {
 /// is asked for again and again, as some controllers stop it by themselves.
 #[derive(Default)]
 pub struct Asked {
-    rumbles: Vec<Rumble>,
+    /// By the controller's number, and whether it is the one in the triggers.
+    rumbles: BTreeMap<(u8, bool), Rumble>,
 }
 
 struct Rumble {
-    which: u8,
-    /// Whether it is the one in the triggers.
-    triggers: bool,
     motors: [u16; 2],
     over: Option<Instant>,
     again: Instant,
@@ -229,8 +227,7 @@ impl Asked {
     /// What to do now. Once nobody wants the controllers any more, that is to stop what goes on.
     pub fn next(&mut self, line: &Line, now: Instant) -> Option<(u8, Ask)> {
         if !line.wanted() {
-            let rumble = Rumble { motors: [0; 2], ..self.rumbles.pop()? };
-            return Some((rumble.which, rumble.ask()));
+            return self.rumbles.pop_first().map(|(of, rumble)| Rumble { motors: [0; 2], ..rumble }.ask(of));
         }
         while let Some((which, ask)) = line.asked() {
             let (motors, length, triggers) = match ask {
@@ -238,38 +235,39 @@ impl Asked {
                 Ask::RumbleTriggers(motors, length) => (motors, length, true),
                 _ => return Some((which, ask)),
             };
-            let at = self.rumbles.iter().position(|rumble| (rumble.which, rumble.triggers) == (which, triggers));
-            let mut rumble = at.map_or(Rumble { which, triggers, motors: [0; 2], over: None, again: now + AGAIN }, |at| self.rumbles.remove(at));
+            let of = (which, triggers);
+            let mut rumble = self.rumbles.remove(&of).unwrap_or(Rumble { motors: [0; 2], over: None, again: now + AGAIN });
             let is_new = std::mem::replace(&mut rumble.motors, motors) != motors;
             if is_new {
                 rumble.again = now + AGAIN;
             }
             rumble.over = now.checked_add(length);
-            let ask = rumble.ask();
+            let ask = rumble.ask(of);
             if motors != [0; 2] {
-                self.rumbles.push(rumble);
+                self.rumbles.insert(of, rumble);
             }
             if is_new {
-                return Some((which, ask));
+                return Some(ask);
             }
         }
-        if let Some(at) = self.rumbles.iter().position(|rumble| rumble.over.is_some_and(|over| now >= over)) {
-            let rumble = Rumble { motors: [0; 2], ..self.rumbles.remove(at) };
-            return Some((rumble.which, rumble.ask()));
+        let is_over = |rumble: &Rumble| rumble.over.is_some_and(|over| now >= over);
+        let (of, rumble) = self.rumbles.iter_mut().find(|(_, rumble)| is_over(rumble) || now >= rumble.again)?;
+        let of = *of;
+        if is_over(rumble) {
+            return self.rumbles.remove(&of).map(|rumble| Rumble { motors: [0; 2], ..rumble }.ask(of));
         }
-        let rumble = self.rumbles.iter_mut().find(|rumble| now >= rumble.again)?;
         rumble.again = now + AGAIN;
-        Some((rumble.which, rumble.ask()))
+        Some(rumble.ask(of))
     }
 
     /// When there is something to do by itself.
     pub fn due(&self) -> Option<Instant> {
-        self.rumbles.iter().flat_map(|rumble| [Some(rumble.again), rumble.over]).flatten().min()
+        self.rumbles.values().flat_map(|rumble| [Some(rumble.again), rumble.over]).flatten().min()
     }
 
     /// One of the controllers has gone, and what was asked of it is no longer wanted.
     pub fn forget(&mut self, line: &Line, which: u8) {
-        self.rumbles.retain(|rumble| rumble.which != which);
+        self.rumbles.retain(|(of, _), _| *of != which);
         if let Some(desk) = line.told.desks().get_mut(&line.key) {
             desk.asked.retain(|(of, _)| *of != which);
         }
@@ -277,9 +275,9 @@ impl Asked {
 }
 
 impl Rumble {
-    fn ask(&self) -> Ask {
+    fn ask(&self, (which, triggers): (u8, bool)) -> (u8, Ask) {
         let length = self.over.map_or(Duration::MAX, |over| over.saturating_duration_since(self.again - AGAIN));
-        if self.triggers { Ask::RumbleTriggers(self.motors, length) } else { Ask::Rumble(self.motors, length) }
+        (which, if triggers { Ask::RumbleTriggers(self.motors, length) } else { Ask::Rumble(self.motors, length) })
     }
 }
 

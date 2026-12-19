@@ -129,7 +129,7 @@ fn run(controller: &mut Controller) -> Result<(), Gone> {
             Heard::Asked(_, Ask::Player(Some(player))) => {
                 let _ = controller.command(&[0x09, 0x91, 0, 0x07, 0, 8, 0, 0, lights(player), 0, 0, 0, 0, 0, 0, 0]);
             }
-            Heard::Asked(..) | Heard::Nothing => {}
+            Heard::Asked(..) | Heard::Time | Heard::Nothing => {}
         }
     }
 }

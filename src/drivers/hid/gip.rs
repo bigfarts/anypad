@@ -5,13 +5,15 @@
 //! One says hello, is asked what it is, is told to start, and then says what it holds. What is attached to it, a
 //! headset or a keyboard, isn't read.
 
-use super::plain::wide_triggers;
 use super::controller::{EVER, Heard};
+use super::plain::wide_triggers;
+use super::xbox_one::Motors;
 use super::{Controller, Gone, Listed, Kind, bytes, place, press, stick, sticks, trigger_buttons};
 use crate::Axis::{RightX, RightY, TriggerLeft, TriggerRight};
-use crate::Button::*;
+use crate::Button::{self, *};
 use crate::devices::{PadType, UsbId, lists};
 use crate::devices::ids::*;
+use crate::gamepad::{Ask, Battery, Info, Light, Power};
 use crate::pads::Pad;
 use std::time::{Duration, Instant};
 
@@ -62,8 +64,10 @@ const GUIDE: Message = Message::Own(0x07);
 const LIGHT: Message = Message::Own(0x0a);
 const FIRMWARE: Message = Message::Own(0x0c);
 const CAPABILITIES: Message = Message::Kinds(0x00);
+const MOTORS: Message = Message::Kinds(0x09);
 const FIRST_REPORTS: Message = Message::Kinds(0x0a);
 const ELITES_REPORT: Message = Message::Kinds(0x0c);
+const COLOR: Message = Message::Kinds(0x0e);
 const REPORT: Message = Message::Kinds(0x20);
 const ELITES_SETTING: Message = Message::Kinds(0x4d);
 
@@ -130,6 +134,8 @@ struct About {
     share: Option<(usize, usize)>,
     /// The messages it takes, of those that only some do.
     takes: Vec<Message>,
+    /// Whether it has motors, and its triggers have.
+    rumble: [bool; 2],
 }
 
 struct Gip<'a, 'b> {
@@ -144,26 +150,64 @@ struct Gip<'a, 'b> {
     numbers: [u8; 3],
     /// What it holds, once it is known what it is.
     pad: Option<Pad>,
+    motors: Motors,
 }
 
 fn run(controller: &mut Controller) -> Result<(), Gone> {
     controller.found(controller.info());
     let (id, known) = (controller.listed.id, Known::Nothing { by: controller.now() + HELLO_WITHIN });
-    let mut gip = Gip { controller, id, known, about: About::usual(id), firmware: (0, 0), paddles: None, parts: None, numbers: [0; 3], pad: None };
+    let mut gip = Gip { controller, id, known, about: About::usual(id), firmware: (0, 0), paddles: None, parts: None, numbers: [0; 3], pad: None, motors: Motors::new(Duration::from_millis(10)) };
     if id == (VENDOR_PDP, PRODUCT_PDP_ROCK_CANDY) {
         // (It doesn't say hello.)
         gip.ask(ASKED_AGAIN);
     }
     loop {
         let wait = gip.next().map_or(EVER, |next| next.saturating_duration_since(gip.controller.now()));
-        if let Heard::Said(packet) = gip.controller.attend(wait, |packet| Some(packet.to_vec()))? {
-            gip.hear(&packet);
+        match gip.controller.attend(wait, |packet| Some(packet.to_vec()))? {
+            Heard::Said(packet) => drop(gip.hear(&packet)),
+            Heard::Asked(_, ask) => gip.does(&ask),
+            Heard::Time => gip.shake(),
+            Heard::Nothing => {}
         }
         gip.look_after();
     }
 }
 
 impl Gip<'_, '_> {
+    fn does(&mut self, ask: &Ask) {
+        let [main, triggers] = self.about.rumble;
+        match ask {
+            Ask::Rumble(..) if main => self.motors.take(ask),
+            Ask::RumbleTriggers(..) if triggers => self.motors.take(ask),
+            // (The first is for white.)
+            Ask::Light([red, green, blue]) if self.id == ELITE_2 => return self.send(COLOR, &[0, 0, *red, *green, *blue]),
+            _ => return,
+        }
+        self.shake();
+    }
+
+    /// Tell its motors what they haven't been told yet, if it is time for it.
+    fn shake(&mut self) {
+        if let Some([left, right, low, high]) = self.motors.next(self.controller) {
+            // (All four, for a little longer than till they are told again, in hundredths of a second.)
+            self.send_numbered(MOTORS, 0, &[0, 0x0f, left, right, low, high, 205, 0, 0]);
+        }
+    }
+
+    /// Say what it is, as far as that is known.
+    fn is(&mut self) {
+        let mut more: Vec<Button> = Vec::new();
+        if self.paddles.is_some() || self.id == ELITE_2 {
+            more.extend([RightPaddle1, LeftPaddle1, RightPaddle2, LeftPaddle2]);
+        }
+        if self.about.share.is_some() || self.id == HOTAS_ONE {
+            more.push(Misc1);
+        }
+        let [rumble, trigger_rumble] = self.about.rumble;
+        let light = if self.id == ELITE_2 { Light::Color } else { Light::None };
+        self.controller.is(Info { rumble, trigger_rumble, light, ..self.controller.info().with(&more) });
+    }
+
     /// When there is something to do if it says nothing.
     fn next(&self) -> Option<Instant> {
         match (&self.parts, &self.known) {
@@ -205,6 +249,7 @@ impl Gip<'_, '_> {
             self.send(FIRMWARE, &[1, 2, 0, 0, 0]);
         }
         self.find_paddles();
+        self.is();
         self.holds(self.pad.unwrap_or_default());
     }
 
@@ -222,6 +267,7 @@ impl Gip<'_, '_> {
                 self.send(message, said);
             }
         }
+        self.is();
         self.holds(self.pad.unwrap_or_default());
     }
 
@@ -333,7 +379,12 @@ impl Gip<'_, '_> {
                 self.guess();
                 return self.take(message, said);
             }
-            STATUS => {}
+            STATUS => {
+                if let (Some(mut pad), [said, ..]) = (self.pad, said) {
+                    pad.set_battery(battery(*said));
+                    self.holds(pad);
+                }
+            }
             FIRMWARE => {
                 let [1, ..] = said else { return None };
                 self.firmware = (word(said, 6)?, word(said, 8).filter(|_| said.len() >= 14)?);
@@ -450,6 +501,19 @@ fn second_paddles(pad: &mut Pad, report: &[u8], profile: usize) {
     press(pad, *paddles, &[(0x01, RightPaddle1), (0x02, RightPaddle2), (0x04, LeftPaddle1), (0x08, LeftPaddle2)]);
 }
 
+/// What its battery says of itself.
+fn battery(said: u8) -> Battery {
+    let full = said & 3;
+    let power = match (said >> 2 & 3, said >> 4 & 3) {
+        (0, _) => return Battery { power: Power::Wired, percent: None },
+        (1 | 2, 0) => Power::Battery,
+        (1 | 2, 1) if full == 3 => Power::Charged,
+        (1 | 2, 1) => Power::Charging,
+        _ => return Battery::default(),
+    };
+    Battery { power, percent: Some([1, 25, 50, 100][usize::from(full)]) }
+}
+
 const HOTAS_ONE: UsbId = (VENDOR_THRUSTMASTER, PRODUCT_THRUSTMASTER_T_FLIGHT_HOTAS_ONE);
 
 /// What each kind of controller says it is.
@@ -479,10 +543,14 @@ const SAYS_WHEN: u128 = 0x87f2e56b_c3bb_49b1_8265_fffff37799ee;
 impl About {
     /// What one is that doesn't say.
     fn usual(id: UsbId) -> About {
-        About::new(id, Model::Gamepad, true, false, vec![LIGHT, SECURITY])
+        About::new(id, Model::Gamepad, true, false, vec![LIGHT, SECURITY, MOTORS])
     }
 
     fn new(id: UsbId, model: Model, has_share: bool, says_when: bool, takes: Vec<Message>) -> About {
+        const NO_MOTORS: [UsbId; 3] = [(VENDOR_POWERA, PRODUCT_BDA_XB1_FIGHTPAD), (VENDOR_RAZER, PRODUCT_RAZER_ATROX), HOTAS_ONE];
+        const NONE_IN_TRIGGERS: [UsbId; 2] = [(VENDOR_POWERA, PRODUCT_BDA_XB1_CLASSIC), (VENDOR_POWERA, PRODUCT_BDA_XB1_SPECTRA_PRO)];
+        let rumble = takes.contains(&MOTORS) && !NO_MOTORS.contains(&id);
+        let rumble = [rumble, rumble && !NONE_IN_TRIGGERS.contains(&id)];
         let model = match id {
             (VENDOR_RAZER, PRODUCT_RAZER_ATROX) => Model::ArcadeStick,
             HOTAS_ONE => Model::FlightStick,
@@ -491,7 +559,7 @@ impl About {
         // (The Elites' is the button that changes the profile.)
         let has_share = has_share && !matches!(id, ELITE | ELITE_2) && !lists::OLD_XBOX_ONE.contains(&id);
         let says_when = says_when || id == (VENDOR_MICROSOFT, PRODUCT_XBOX_SERIES_X);
-        About { model, share: has_share.then_some(if says_when { (40, 26) } else { (23, 18) }), takes }
+        About { model, share: has_share.then_some(if says_when { (40, 26) } else { (23, 18) }), takes, rumble }
     }
 
     /// What it says it is. This has a header, then what the controller is, and then each message for its kind.
@@ -525,8 +593,10 @@ impl About {
         for _ in 0..*many {
             let (message, rest) = messages.split_at_checked(word(messages, 0)?.into())?;
             // Whether it is for the controller, or asks it for something.
-            if bytes::<4>(message, 7)?[0] & 0x28 != 0 {
-                takes.push(Message::Kinds(message[2]));
+            let (kind, way) = (Message::Kinds(message[2]), bytes::<4>(message, 7)?[0]);
+            let takes_it = if kind == MOTORS { way & 0x08 != 0 && word(message, 3)? >= 9 } else { way & 0x28 != 0 };
+            if takes_it {
+                takes.push(kind);
             }
             messages = rest;
         }

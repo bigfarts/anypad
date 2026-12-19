@@ -7,9 +7,12 @@
  * What the controller says: f<hex> is a feature report, r<hex> an input report it has sent before it is opened, and
  * a<hex>=<hex> an input report it answers an output report with that starts with the first, in which dots are any
  * digits. c<hex>=<hex> is the same for the commands it takes on its second USB interface, and d<hex> is its report
- * descriptor. Then each line of input is r<hex>, an input report, w<milliseconds>, a wait, or p<number>, the player
- * whose it is from now on. Each is answered with the gamepad's state: "-" if there is none, or its buttons' bits and its
- * six axes. l is answered with what it has been sent since the last one and hasn't answered.
+ * descriptor. Then each line of input is r<hex>, an input report a quarter of a second after the last line, w<milliseconds>,
+ * a wait, or something that is asked of the gamepad: p<number>, the player whose it is from now on, m<low> <high> <milliseconds> and t<left> <right>
+ * <milliseconds>, its rumble and its triggers', c<red> <green> <blue>, its light, s<0 or 1>, its sensors, and e<hex>, a
+ * report of its own kind. Each is answered with the gamepad's state (see state.h). i is answered with what the gamepad
+ * is, n with how many milliseconds have passed, and l with what it has been sent since the last one and hasn't answered: w<hex> is a report and f<hex> a feature
+ * report.
  */
 #include "SDL_internal.h"
 #include <SDL3/SDL.h>
@@ -21,6 +24,7 @@
 #include "joystick/hidapi/SDL_hidapi_rumble.h"
 #include "misc/SDL_libusb.h"
 #include <wchar.h>
+#include "state.h"
 
 typedef struct { int length; Uint8 data[512]; } Report;
 typedef struct { const char *asked; Report said; } Answer;
@@ -34,7 +38,7 @@ static int queued, answering, commanding;
 static Report answered;
 static int handle;
 /* What it has been sent and hasn't answered. */
-static Report sent[64];
+static struct { char kind; Report report; } sent[256];
 static int sending;
 
 Uint64 SDL_GetTicksNS(void) { return now; }
@@ -65,13 +69,14 @@ static void push(Report report)
     }
     queue[queued++] = report;
 }
-static void log_sent(const unsigned char *data, size_t length)
+static void log_sent(char kind, const unsigned char *data, size_t length)
 {
     if (sending == SDL_arraysize(sent)) {
         memmove(sent, sent + 1, --sending * sizeof(*sent));
     }
-    sent[sending].length = (int)SDL_min(length, sizeof(sent->data));
-    memcpy(sent[sending].data, data, sent[sending].length);
+    sent[sending].kind = kind;
+    sent[sending].report.length = (int)SDL_min(length, sizeof(sent->report.data));
+    memcpy(sent[sending].report.data, data, sent[sending].report.length);
     ++sending;
 }
 static const Report *find(const Answer *answers, int count, const unsigned char *data, size_t length)
@@ -98,11 +103,15 @@ int SDL_hid_write(SDL_hid_device *dev, const unsigned char *data, size_t length)
     if (said) {
         push(*said);
     } else {
-        log_sent(data, length);
+        log_sent('w', data, length);
     }
     return (int)length;
 }
-int SDL_hid_send_feature_report(SDL_hid_device *dev, const unsigned char *data, size_t length) { return (int)length; }
+int SDL_hid_send_feature_report(SDL_hid_device *dev, const unsigned char *data, size_t length)
+{
+    log_sent('f', data, length);
+    return (int)length;
+}
 int SDL_hid_get_feature_report(SDL_hid_device *dev, unsigned char *data, size_t length)
 {
     Report *feature = &features[data[0]];
@@ -161,7 +170,7 @@ static int usb_bulk(libusb_device_handle *handle, unsigned char endpoint, unsign
     if (!(endpoint & LIBUSB_ENDPOINT_IN)) {
         const Report *said = find(commands, commanding, data, length);
         answered = said ? *said : (Report){ 0 };
-        log_sent(data, length);
+        log_sent('w', data, length);
         *moved = length;
         return 0;
     }
@@ -222,7 +231,7 @@ static wchar_t *wide(const char *text)
 
 static SDL_Gamepad *pad;
 
-static void answer(void)
+static void update(void)
 {
     static SDL_JoystickID id;
     int count = 0;
@@ -239,21 +248,21 @@ static void answer(void)
         pad = SDL_OpenGamepad(id);
     }
     SDL_free(ids);
-    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
-    if (!pad) {
-        puts("-");
-    } else {
-        unsigned held = 0;
-        for (int button = 0; button < SDL_GAMEPAD_BUTTON_COUNT; ++button) {
-            held |= (unsigned)SDL_GetGamepadButton(pad, (SDL_GamepadButton)button) << button;
-        }
-        printf("%x", held);
-        for (int axis = 0; axis < SDL_GAMEPAD_AXIS_COUNT; ++axis) {
-            printf(" %d", SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)axis));
-        }
-        putchar('\n');
+}
+
+/* Let time pass, as a game does that looks 100 times a second. */
+static void pass(int milliseconds)
+{
+    for (; milliseconds > 0; milliseconds -= 10) {
+        now += SDL_MS_TO_NS(SDL_min(milliseconds, 10));
+        update();
     }
-    fflush(stdout);
+}
+
+static void answer(void)
+{
+    update();
+    print_state(pad);
 }
 
 int main(int argc, char **argv)
@@ -302,10 +311,20 @@ int main(int argc, char **argv)
     }
     answer();
     while (fgets(line, sizeof(line), stdin)) {
+        if (line[0] == 'i') {
+            print_about(pad);
+            continue;
+        }
+        if (line[0] == 'n') {
+            printf("%llu\n", (unsigned long long)SDL_NS_TO_MS(now));
+            fflush(stdout);
+            continue;
+        }
         if (line[0] == 'l') {
             for (int i = 0; i < sending; ++i) {
-                for (int at = 0; at < sent[i].length; ++at) {
-                    printf("%02x", sent[i].data[at]);
+                putchar(sent[i].kind);
+                for (int at = 0; at < sent[i].report.length; ++at) {
+                    printf("%02x", sent[i].report.data[at]);
                 }
                 putchar(' ');
             }
@@ -314,14 +333,17 @@ int main(int argc, char **argv)
             sending = 0;
             continue;
         }
-        if (line[0] == 'p') {
-            SDL_SetGamepadPlayerIndex(pad, atoi(line + 1));
+        if (ask(pad, line)) {
+            /* (Its state comes next.) */
+        } else if (line[0] == 'e') {
+            Report effect = read_hex(line + 1);
+            SDL_SendGamepadEffect(pad, effect.data, effect.length);
         } else if (line[0] == 'r') {
             /* (Long enough after the last that no button is held back, and too short to seem gone.) */
-            now += SDL_MS_TO_NS(300);
+            pass(250);
             push(read_hex(line + 1));
         } else {
-            now += SDL_MS_TO_NS(atoi(line + 1));
+            pass(atoi(line + 1));
         }
         answer();
     }

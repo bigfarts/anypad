@@ -5,7 +5,7 @@
 use super::{DRIVERS, Half, Listed, SETTLES};
 use crate::devices::PadType;
 use crate::drivers::reader::{Asked, Bell, Changed, Line, News, Reader};
-use crate::gamepad::{Ask, Info, Sensed};
+use crate::gamepad::{Ask, Info, Sensed, Sensor};
 use crate::pads::Pad;
 use std::io;
 use std::time::{Duration, Instant};
@@ -52,6 +52,33 @@ pub(super) struct Controller<'a> {
     asked: Asked,
     /// Till when it may say nothing, while [`Self::attend`] waits for it.
     until: Option<Instant>,
+    /// When [`Self::attend`] says that it is time.
+    pub wakes: Option<Instant>,
+    /// Whether somebody wants to know what its sensors feel.
+    senses: bool,
+}
+
+/// What a controller said: what it holds now, and what its sensors felt since the last.
+#[derive(Debug, Default)]
+pub(super) struct Said {
+    pub pad: Pad,
+    pub felt: Vec<Sensed>,
+}
+
+impl Said {
+    /// How it turned and how it sped up, at a time by its own clock.
+    pub fn feels(&mut self, at: Duration, turned: [f32; 3], sped_up: [f32; 3]) {
+        self.turns(at, turned);
+        self.speeds_up(at, sped_up);
+    }
+
+    pub fn turns(&mut self, at: Duration, felt: [f32; 3]) {
+        self.felt.push(Sensed { sensor: Sensor::Gyroscope, felt, at });
+    }
+
+    pub fn speeds_up(&mut self, at: Duration, felt: [f32; 3]) {
+        self.felt.push(Sensed { sensor: Sensor::Accelerometer, felt, at });
+    }
 }
 
 /// What a driver has to do next.
@@ -60,6 +87,8 @@ pub(super) enum Heard<T> {
     Said(T),
     /// Have one of its controllers do something.
     Asked(u8, Ask),
+    /// It is the time that was [`Controller::wakes`].
+    Time,
     /// It said nothing for as long as it may.
     Nothing,
 }
@@ -75,7 +104,7 @@ pub(super) const EVER: Duration = Duration::MAX;
 
 impl<'a> Controller<'a> {
     fn new(listed: Listed, pad_type: PadType, device: &'a mut dyn Device, line: &'a Line) -> Controller<'a> {
-        Controller { listed, pad_type, device, line, found: false, asked: Asked::default(), until: None }
+        Controller { listed, pad_type, device, line, found: false, asked: Asked::default(), until: None, wakes: None, senses: false }
     }
 
     /// Wait for a report that says something wanted, for so long at most. The others are left.
@@ -101,17 +130,24 @@ impl<'a> Controller<'a> {
         loop {
             let (now, wanted) = (self.device.now(), self.line.wanted());
             if let Some((which, ask)) = self.asked.next(self.line, now) {
+                if let Ask::Sensors(senses) = ask {
+                    self.senses = senses;
+                }
                 return Ok(Heard::Asked(which, ask));
             }
             if !wanted {
                 return Err(Gone);
+            }
+            if self.wakes.is_some_and(|at| now >= at) {
+                self.wakes = None;
+                return Ok(Heard::Time);
             }
             let until = *self.until.get_or_insert_with(|| now.checked_add(quiet).unwrap_or(now + LONGEST));
             if now >= until {
                 self.until = None;
                 return Ok(Heard::Nothing);
             }
-            let next = self.asked.due().map_or(until, |due| due.min(until));
+            let next = [self.asked.due(), self.wakes].into_iter().flatten().fold(until, Instant::min);
             if let Some(report) = self.device.read(next.saturating_duration_since(now)).map_err(|_| Gone)?
                 && let Some(said) = said(&report)
             {
@@ -138,6 +174,11 @@ impl<'a> Controller<'a> {
     /// Send an output report, whose first byte is its number, or 0 if the device doesn't number them.
     pub fn write(&mut self, report: &[u8]) -> io::Result<()> {
         self.device.write(report)
+    }
+
+    /// The same, where nothing is to be done if it can't be sent. (If it has gone, the next read says so.)
+    pub fn send(&mut self, report: &[u8]) {
+        let _ = self.write(report);
     }
 
     /// Ask for a feature report, of `length` bytes at most with its number.
@@ -192,9 +233,12 @@ impl<'a> Controller<'a> {
         self.line.tell(which, News::Holds(pad));
     }
 
-    /// What its sensors felt.
-    pub fn sensed(&mut self, sensed: Sensed) {
-        self.line.tell(0, News::Sensed(sensed));
+    /// What it said. What its sensors felt is left if nobody wants to know.
+    pub fn says(&mut self, said: &mut Said) {
+        for sensed in said.felt.drain(..).filter(|_| self.senses) {
+            self.line.tell(0, News::Sensed(sensed));
+        }
+        self.holds(said.pad);
     }
 
     pub fn away(&mut self) {
@@ -203,6 +247,7 @@ impl<'a> Controller<'a> {
 
     /// One of several is away.
     pub fn away_in(&mut self, which: u8) {
+        self.senses = false;
         self.asked.forget(self.line, which);
         self.line.tell(which, News::Away);
     }
@@ -299,6 +344,14 @@ pub(super) mod bench {
         report.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
+    /// What something sent to a controller was sent as.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        /// An output report, or a command.
+        Report,
+        Feature,
+    }
+
     enum Step {
         Says(Vec<u8>),
         Waits(Duration),
@@ -309,7 +362,7 @@ pub(super) mod bench {
     struct Scripted {
         script: Script,
         reports: VecDeque<Vec<u8>>,
-        written: Sender<Vec<u8>>,
+        written: Sender<(Kind, Vec<u8>)>,
         now: Instant,
         /// Till when the test has let time pass.
         till: Instant,
@@ -348,7 +401,7 @@ pub(super) mod bench {
         fn write(&mut self, report: &[u8]) -> io::Result<()> {
             match answer(&self.script.answers, report) {
                 Some(answer) => self.reports.push_back(answer.clone()),
-                None => drop(self.written.send(report.into())),
+                None => drop(self.written.send((Kind::Report, report.into()))),
             }
             Ok(())
         }
@@ -357,7 +410,8 @@ pub(super) mod bench {
             self.script.features.get(&number).cloned().ok_or_else(|| io::ErrorKind::Unsupported.into())
         }
 
-        fn set_feature(&mut self, _report: &[u8]) -> io::Result<()> {
+        fn set_feature(&mut self, report: &[u8]) -> io::Result<()> {
+            let _ = self.written.send((Kind::Feature, report.into()));
             Ok(())
         }
 
@@ -365,7 +419,7 @@ pub(super) mod bench {
             if self.script.commands.is_empty() {
                 return Err(io::ErrorKind::Unsupported.into());
             }
-            let _ = self.written.send(command.into());
+            let _ = self.written.send((Kind::Report, command.into()));
             Ok(answer(&self.script.commands, command).cloned().unwrap_or_default())
         }
 
@@ -378,11 +432,13 @@ pub(super) mod bench {
         steps: Sender<Step>,
         done: Receiver<()>,
         told: Arc<Told>,
-        writes: Receiver<Vec<u8>>,
+        writes: Receiver<(Kind, Vec<u8>)>,
         wanting: Option<Arc<()>>,
         runs: bool,
         /// What has been written to it and not answered.
         pub written: Vec<Vec<u8>>,
+        /// The feature reports it has been sent.
+        pub set: Vec<Vec<u8>>,
         pub found: Option<(String, Option<Half>)>,
         pub info: Info,
         /// What its sensors have felt.
@@ -408,7 +464,7 @@ pub(super) mod bench {
                 // (Whoever waits for it is told that it is gone first.)
                 drop(line);
             });
-            let mut bench = Bench { steps, done, told, writes, wanting: Some(wanting), runs: true, written: Vec::new(), found: None, info: Info::default(), sensed: Vec::new(), pad: None, pads: [None; 4] };
+            let mut bench = Bench { steps, done, told, writes, wanting: Some(wanting), runs: true, written: Vec::new(), set: Vec::new(), found: None, info: Info::default(), sensed: Vec::new(), pad: None, pads: [None; 4] };
             bench.catch_up();
             while bench.runs && bench.found.is_none() {
                 bench.wait(Duration::from_millis(1));
@@ -424,7 +480,9 @@ pub(super) mod bench {
         /// Let the driver do all there is to do.
         fn catch_up(&mut self) {
             self.runs = self.done.recv().is_ok();
-            self.written.extend(self.writes.try_iter());
+            for (kind, sent) in self.writes.try_iter() {
+                if kind == Kind::Feature { self.set.push(sent) } else { self.written.push(sent) }
+            }
             for sent in self.told.take() {
                 let pad = &mut self.pads[usize::from(sent.key.1)];
                 match sent.news {
@@ -478,9 +536,9 @@ mod tests {
     use super::bench::{Bench, Script};
     use super::*;
     use crate::Button;
-    use crate::devices::{UsbId};
-use crate::drivers::roster::Twins;
+    use crate::devices::UsbId;
     use crate::devices::ids::*;
+    use crate::drivers::roster::Twins;
     use crate::drivers::steam::Steam;
     use std::sync::Arc;
     use std::sync::mpsc::channel;

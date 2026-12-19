@@ -325,7 +325,7 @@ fn read(controller: &mut Controller, reports: &mut Reports, count: &mut u8) -> R
             Heard::Asked(_, Ask::Player(Some(player))) if !input_only => {
                 Talk::to(controller, count).command(LIGHTS, &[lights(player)]);
             }
-            Heard::Said(None) | Heard::Asked(..) => {}
+            Heard::Said(None) | Heard::Asked(..) | Heard::Time => {}
             Heard::Nothing if bluetooth => controller.away(),
             // (Steam may have stopped it.)
             Heard::Nothing => drop(send(controller, &USE_USB)),

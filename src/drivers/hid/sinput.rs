@@ -1,9 +1,12 @@
 //! Controllers that speak SInput, an open protocol that has them say what parts they have
 //! (<https://docs.handheldlegend.com/s/sinput>).
 
-use super::plain::run_lit;
-use super::{Controller, Gone, Kind, TRIGGERS, address, bytes, place, trigger_buttons};
+use super::controller::Said;
+use super::plain::{Plain, run};
+use super::{Controller, GRAVITY, Gone, Kind, STICKS, TRIGGERS, address, bytes, coarse, number, place, trigger_buttons};
+use crate::devices::PadType;
 use crate::devices::ids::*;
+use crate::gamepad::{Ask, Battery, Finger, Info, Labels, Light, Power, Sensor, SensorInfo};
 use crate::pads::Pad;
 use crate::{Axis, Button, Button::*};
 use std::time::Duration;
@@ -37,13 +40,125 @@ fn sinput(controller: &mut Controller) -> Result<(), Gone> {
     })?;
     let Some(answer) = answer else { return Ok(()) };
     let parts = Parts::new(answer[2], [answer[13], answer[14], answer[15]]);
-    let is_lit = answer[2] & 0x02 != 0;
-    let lights = |player: u8| {
-        let mut lights = vec![0; 48];
-        lights[..3].copy_from_slice(&[0x03, 0x03, player.saturating_add(1)]);
-        is_lit.then_some(lights)
+    let (has, word) = (|bit: u8| answer[2] & bit != 0, |at: usize| u16::from_le_bytes([answer[at], answer[at + 1]]));
+
+    const TYPES: [PadType; 12] = {
+        use PadType::*;
+        [Standard, Standard, Xbox360, XboxOne, Ps3, Ps4, Ps5, SwitchPro, JoyConLeft, JoyConRight, JoyConPair, GameCube]
     };
-    run_lit(controller, Some(address(answer[18..].iter().copied())), None, lights, |pad, report| parts.held(pad, report))
+    let info = controller.info().typed(TYPES.get(usize::from(answer[4])).copied().unwrap_or_default());
+    let info = match controller.listed.id.1 {
+        PRODUCT_HANDHELDLEGEND_GCULTIMATE => info.named("HHL GC Ultimate"),
+        PRODUCT_HANDHELDLEGEND_PROGCC => info.named("HHL ProGCC"),
+        PRODUCT_VOIDGAMING_PS4FIREBIRD => info.named("Void Gaming PS4 FireBird"),
+        PRODUCT_VOIDGAMING_GENESIS_SINPUT => info.named("Void Gaming Void GENESIS"),
+        PRODUCT_BONZIRICHANNEL_FIREBIRD => info.named("Bonziri FireBird"),
+        _ => info,
+    };
+    let mut guid = info.guid.with_version(parts.styles);
+    guid.0[15] = answer[5];
+    // (Two touchpads have one finger each.)
+    let touchpads = match answer[16] {
+        _ if answer[3] & 0x01 == 0 => vec![],
+        0 | 1 => vec![answer[17]],
+        _ => vec![1, 1],
+    };
+    let sensors = [(0x08, Sensor::Gyroscope), (0x04, Sensor::Accelerometer)].into_iter().filter(|(bit, _)| has(*bit));
+    let rate = 1_000_000.0 / f32::from(word(6));
+    let mut buttons: Vec<Button> = parts.buttons.iter().map(|(.., button)| *button).collect();
+    buttons.sort_by_key(|button| *button as usize);
+    let info = Info {
+        guid,
+        serial: Some(address(answer[18..].iter().copied())),
+        buttons,
+        axes: parts.axes(),
+        touchpads: touchpads.clone(),
+        sensors: sensors.map(|(_, sensor)| SensorInfo { sensor, rate }).collect(),
+        rumble: has(0x01),
+        light: if answer[3] & 0x02 != 0 { Light::Color } else { Light::None },
+        player_light: has(0x02),
+        labels: match answer[5] >> 5 {
+            2 => Labels::GameCube,
+            3 => Labels::Nintendo,
+            4 => Labels::PlayStation,
+            _ => Labels::Xbox,
+        },
+        ..info
+    };
+    let scales = [
+        f32::from(word(10)) / 32768.0 * std::f32::consts::PI / 180.0,
+        f32::from(word(8)) / 32768.0 * GRAVITY,
+    ];
+    let does = [has(0x01), has(0x02), answer[3] & 0x02 != 0];
+    run(controller, info, None, SInput { parts, touchpads, turns: has(0x08), speeds_up: has(0x04), scales, does, stamp: 0, clock: Duration::ZERO })
+}
+
+struct SInput {
+    parts: Parts,
+    touchpads: Vec<u8>,
+    /// Whether it has either sensor, and what each step of theirs is.
+    turns: bool,
+    speeds_up: bool,
+    scales: [f32; 2],
+    /// Whether it rumbles, and has lights for its player and one of a color.
+    does: [bool; 3],
+    /// When its sensors felt something last, by its own clock.
+    stamp: u32,
+    clock: Duration,
+}
+
+impl Plain for SInput {
+    fn read(&mut self, report: &[u8], _: Duration, said: &mut Said) -> Option<()> {
+        let pad = &mut said.pad;
+        self.parts.held(pad, report)?;
+        let percent = Some(report[2].min(100));
+        match report[1] {
+            1 => pad.set_battery(Battery { power: Power::Wired, percent: None }),
+            2 => pad.set_battery(Battery { power: Power::Charging, percent }),
+            3 => pad.set_battery(Battery { power: Power::Charged, percent: Some(100) }),
+            4 => pad.set_battery(Battery { power: Power::Battery, percent }),
+            _ => {}
+        }
+        let fingers = match *self.touchpads {
+            [] => &[][..],
+            [0 | 1] => &[(0, 0, 35)],
+            [_] => &[(0, 0, 35), (0, 1, 41)],
+            _ => &[(0, 0, 35), (1, 0, 41)],
+        };
+        for (touchpad, finger, at) in fingers {
+            let pressure = bytes(report, at + 4).map_or(0, u16::from_le_bytes);
+            let across = |at| number(report, at) / 65536.0 + 0.5;
+            let touch = Finger { x: across(*at), y: across(at + 2), pressure: f32::from(pressure) / 32768.0 };
+            pad.touch(*touchpad, *finger, (pressure > 0).then_some(touch));
+        }
+        if let Some(stamp) = bytes(report, 19).map(u32::from_le_bytes) {
+            self.clock += Duration::from_micros(stamp.wrapping_sub(std::mem::replace(&mut self.stamp, stamp)).into());
+            // (Its axes point to the front, the left and up.)
+            let at = |from: usize, scale: f32| [-number(report, from) * scale, number(report, from + 4) * scale, -number(report, from + 2) * scale];
+            if self.turns {
+                said.turns(self.clock, at(29, self.scales[0]));
+            }
+            if self.speeds_up {
+                said.speeds_up(self.clock, at(23, self.scales[1]));
+            }
+        }
+        Some(())
+    }
+
+    fn does(&mut self, controller: &mut Controller, ask: Ask) {
+        let [rumble, players, light] = self.does;
+        let mut report = match ask {
+            Ask::Rumble(motors, _) if rumble => {
+                let [low, high] = coarse(motors);
+                vec![0x03, 0x01, 0x02, low, 0, high, 0]
+            }
+            Ask::Player(player) if players => vec![0x03, 0x03, player.map_or(0, |player| player.saturating_add(1))],
+            Ask::Light([red, green, blue]) if light => vec![0x03, 0x04, red, green, blue],
+            _ => return,
+        };
+        report.resize(48, 0);
+        controller.send(&report);
+    }
 }
 
 /// What a controller has.
@@ -57,6 +172,8 @@ struct Parts {
     trigger_buttons: bool,
     /// Its buttons, by their byte and bit.
     buttons: Vec<(usize, u8, Button)>,
+    /// All of that as a number, which its id has for its version.
+    styles: u16,
 }
 
 impl Parts {
@@ -102,7 +219,25 @@ impl Parts {
         for ((byte, bit, _), button) in rest.into_iter().filter(|(.., there)| *there).zip(&mut left) {
             add(true, &[(byte, bit, button)]);
         }
-        Parts { left_stick, right_stick, triggers, trigger_buttons: pressed && !analog, buttons }
+        // Which way it has each, and how many ways there are.
+        let touches = third >> 6 & 3;
+        let styles = [
+            (usize::from(left_stick) + usize::from(right_stick) * 2, 4),
+            ((second & 0x0c).count_ones() as usize, 3),
+            (usize::from(analog) + usize::from(pressed) * 2, 4),
+            (if paddles { 1 + usize::from(third & 0x30 != 0) } else { 0 }, 3),
+            ((third & 0x0e).checked_ilog2().unwrap_or(0) as usize, 4),
+            (if touches & 1 != 0 { usize::from(touches).div_ceil(2) } else { 0 }, 3),
+            (unnamed, 5),
+        ];
+        let styles = styles.into_iter().fold(0, |all, (style, ways)| all * ways + style) as u16;
+        Parts { left_stick, right_stick, triggers, trigger_buttons: pressed && !analog, buttons, styles }
+    }
+
+    fn axes(&self) -> Vec<Axis> {
+        let has = [self.left_stick, self.right_stick, self.trigger_buttons || self.triggers != [false; 2]];
+        let axes = STICKS.into_iter().chain(TRIGGERS).enumerate().filter(|(at, _)| has[at / 2]);
+        axes.map(|(_, axis)| axis).collect()
     }
 
     fn held(&self, pad: &mut Pad, report: &[u8]) -> Option<()> {

@@ -1,11 +1,13 @@
 //! The PlayStation 3's controllers, and the other makers' that say they are one.
 
-use super::plain::{run, run_lit};
+use super::controller::Said;
+use super::plain::{Plain, run};
 use super::playstation::may_say_so;
-use super::{Controller, Gone, Kind, bytes, dpad, press, stick, sticks, trigger_buttons, triggers};
+use super::{Controller, GRAVITY, Gone, Kind, bytes, coarse, dpad, press, stick, sticks, trigger_buttons, triggers};
 use crate::Button::*;
 use crate::devices::PadType;
 use crate::devices::ids::*;
+use crate::gamepad::{Ask, Connection, Info, Sensor, SensorInfo};
 use crate::pads::Pad;
 use std::time::Duration;
 
@@ -24,9 +26,23 @@ pub(super) const OTHERS: Kind = Kind {
             return Ok(());
         }
         let cyborg = controller.listed.id == (VENDOR_SAITEK, PRODUCT_SAITEK_CYBORG_V3);
-        run(controller, None, None, |pad, report| others(pad, report, cyborg))
+        let info = Info { sensors: vec![ACCELEROMETER], ..controller.info().typed(PadType::Ps3) };
+        let info = match controller.listed.id {
+            CHILLSTREAM => info.named("Logitech ChillStream"),
+            // (Its USB device is a dongle.)
+            (VENDOR_SWITCH, PRODUCT_SWITCH_RETRO_CONTROLLER) => Info { connection: Connection::Wireless, ..info },
+            _ => info,
+        };
+        run(controller, info, None, Others { cyborg })
     },
 };
+
+const ACCELEROMETER: SensorInfo = SensorInfo { sensor: Sensor::Accelerometer, rate: 100.0 };
+
+/// How hard one felt it, whose middle is at 511 or near it.
+fn felt(number: i16, middle: f32) -> f32 {
+    (f32::from(number) - middle) / 113.0 * GRAVITY
+}
 
 const CHILLSTREAM: (u16, u16) = (VENDOR_LOGITECH, PRODUCT_LOGITECH_CHILLSTREAM);
 
@@ -53,16 +69,49 @@ fn dualshock_3(controller: &mut Controller) -> Result<(), Gone> {
     }
     // (Its lights blink till it has said something, whatever they are told.)
     let first = controller.hear(Duration::from_secs(1), |report| held(&mut Pad::default(), report).map(|()| report.to_vec()))?;
-    run_lit(controller, None, first, |player| Some(lights(player)), held)
+    let info = Info { rumble: true, player_light: true, sensors: vec![ACCELEROMETER], ..controller.info().typed(PadType::Ps3).named("PS3 Controller") };
+    run(controller, info, first, DualShock3 { motors: [0; 2], player: None })
 }
 
-/// The report that has the light of a player on, of the four there are.
-fn lights(player: u8) -> Vec<u8> {
-    // (How long each goes on and off, which is all the time.)
-    const ON: [u8; 5] = [0xff, 0x27, 0x10, 0x00, 0x32];
-    let mut report = [&[0x01, 0x01, 0xff, 0x00, 0xff, 0x00, 0, 0, 0, 0, 0x02 << (player % 4)], &ON.repeat(4)[..]].concat();
-    report.resize(49, 0);
-    report
+struct DualShock3 {
+    motors: [u8; 2],
+    player: Option<u8>,
+}
+
+impl Plain for DualShock3 {
+    fn read(&mut self, report: &[u8], now: Duration, said: &mut Said) -> Option<()> {
+        held(&mut said.pad, report)?;
+        if let Some([a, b, c, d, e, f]) = bytes(report, 41) {
+            let [x, z, y] = [[a, b], [c, d], [e, f]].map(|number| felt(i16::from_be_bytes(number), 511.0));
+            said.speeds_up(now, [x, -y, -z]);
+        }
+        Some(())
+    }
+
+    fn does(&mut self, controller: &mut Controller, ask: Ask) {
+        // (How long each light goes on and off, which is all the time.)
+        const ON: [u8; 5] = [0xff, 0x27, 0x10, 0x00, 0x32];
+        let report = match ask {
+            Ask::Rumble(motors, _) => {
+                self.motors = coarse(motors);
+                None
+            }
+            Ask::Player(player) => {
+                self.player = player;
+                None
+            }
+            Ask::Send(report) => Some(report),
+            _ => return,
+        };
+        let mut report = [vec![0x01], report.unwrap_or_else(|| {
+            let [low, high] = self.motors;
+            // (The motor for high sounds is only on or off. The first of these bits is none of the four lights.)
+            let lights = self.player.map_or(0x01, |player| 0x02 << (player % 4));
+            [&[0x01, 0xff, u8::from(high != 0), 0xff, low, 0, 0, 0, 0, lights], &ON.repeat(4)[..]].concat()
+        })].concat();
+        report.resize(49, 0);
+        controller.send(&report);
+    }
 }
 
 fn held(pad: &mut Pad, report: &[u8]) -> Option<()> {
@@ -89,7 +138,22 @@ fn held(pad: &mut Pad, report: &[u8]) -> Option<()> {
     Some(())
 }
 
-/// What another maker's says. Saitek's `cyborg` has its d-pad only in how hard each way is pressed.
+/// Another maker's.
+struct Others {
+    /// Saitek's, which has its d-pad only in how hard each way is pressed.
+    cyborg: bool,
+}
+
+impl Plain for Others {
+    fn read(&mut self, report: &[u8], now: Duration, said: &mut Said) -> Option<()> {
+        others(&mut said.pad, report, self.cyborg)?;
+        if let Some([a, b, c, d, e, f]) = bytes(report, 19) {
+            said.speeds_up(now, [[a, b], [c, d], [e, f]].map(|number| -felt(i16::from_le_bytes(number), 512.0)));
+        }
+        Some(())
+    }
+}
+
 fn others(pad: &mut Pad, report: &[u8], cyborg: bool) -> Option<()> {
     // (The ChillStream's are a byte shorter: its d-pad is in with the buttons, and it has no guide button.)
     let (first, second, around, rest) = match *report {

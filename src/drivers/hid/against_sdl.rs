@@ -7,9 +7,11 @@ use super::gip::tests::{CAN_SAY_WHEN, CAN_SHARE, CLASS, hello, packet, says_it_i
 use super::switch::tests::{answers, owners, pack};
 use super::*;
 use crate::gamepad::Ask;
-use crate::oracle::{Dice, Oracle, State, state};
+use crate::oracle::{Dice, Held, Oracle, State, near, state};
+use std::collections::BTreeMap;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type Report = fn(&mut Dice) -> Vec<u8>;
 
@@ -27,12 +29,16 @@ struct Case {
     /// Whether it reports as soon as it is there.
     talks: bool,
     report: Report,
+    /// What is to be left of a report it is sent, where each counts its own.
+    tidy: fn(&mut Vec<u8>),
+    /// What this says it is that SDL doesn't, by its place in SDL's words for a gamepad.
+    knows: &'static [(usize, &'static str, &'static str)],
 }
 
 impl Case {
     fn new(what: &'static str, id: UsbId, bluetooth: bool, report: Report) -> Case {
         let info = Listed { id, bluetooth, version: 0x100, usages: vec![(1, 5)], product: "Controller".into(), ..Listed::default() };
-        Case { what, info, script: Script::default(), upright: false, triggers: 2, hello: None, talks: true, report }
+        Case { what, info, script: Script::default(), upright: false, triggers: 2, hello: None, talks: true, report, tidy: |_| {}, knows: &[] }
     }
 
     fn named(mut self, name: &str) -> Case {
@@ -66,6 +72,18 @@ impl Case {
     /// With a feature report it has.
     fn has(mut self, feature: &[u8]) -> Case {
         self.script.features.insert(feature[0], feature.into());
+        self
+    }
+
+    /// With things that this says of it and SDL doesn't: the number of a word, SDL's (* is any), and ours.
+    fn knows(mut self, knows: &'static [(usize, &'static str, &'static str)]) -> Case {
+        self.knows = knows;
+        self
+    }
+
+    /// Where a byte of some reports it is sent is how many there were.
+    fn tidy(mut self, tidy: fn(&mut Vec<u8>)) -> Case {
+        self.tidy = tidy;
         self
     }
 
@@ -202,10 +220,12 @@ fn playstation_3() -> Vec<Case> {
     let others: Report = |dice| around::<2>(dice, 27, &[]);
     let usb = |case: Case| case.has(&[0xf2; 17]).has(&[0xf5; 8]);
     let says = [3, 0, 0x26, 0, 0, 0, 0, 0];
+    // (SDL lights them, and doesn't say so.)
+    const LIGHTS: &[(usize, &str, &str)] = &[(9, "10000", "10001")];
     vec![
-        usb(Case::new("DualShock 3, USB", DUALSHOCK, false, sonys)),
-        Case::new("DualShock 3, Bluetooth", DUALSHOCK, true, sonys),
-        usb(Case::new("PlayStation 2's converter", (VENDOR_SHANWAN, PRODUCT_SHANWAN_DS3), false, |dice| around::<4>(dice, 7, &[]))),
+        usb(Case::new("DualShock 3, USB", DUALSHOCK, false, sonys)).knows(LIGHTS),
+        Case::new("DualShock 3, Bluetooth", DUALSHOCK, true, sonys).knows(LIGHTS),
+        usb(Case::new("PlayStation 2's converter", (VENDOR_SHANWAN, PRODUCT_SHANWAN_DS3), false, |dice| around::<4>(dice, 7, &[]))).knows(LIGHTS),
         Case::new("PS3 pad", (VENDOR_HORI, 0xfff0), false, others).has(&says),
         Case::new("PS3 pad, its reports not numbered", (VENDOR_HORI, 0xfff0), false, others).has(&[0, 0, 0x26, 0, 0, 0, 0, 0, 0]),
         Case::new("Saitek's Cyborg", CYBORG, false, others).has(&says),
@@ -344,6 +364,8 @@ fn gip() -> Vec<Case> {
         case
     };
     const GAMEPAD: &str = "Windows.Xbox.Input.Gamepad";
+    // (SDL takes it that all but the oldest have a share button, whatever they say themselves.)
+    const NO_SHARE: &[(usize, &str, &str)] = &[(12, "ffff", "7fff")];
     let mut elite_2 = silent("Xbox Elite 2, USB, no hello", ELITE_2, report::<44>);
     elite_2.script.answers.push(("0c20".into(), packet(0x0c, 0x20, 1, &[1, 0, 0, 0, 0, 0, 5, 0, 21, 0, 0, 0, 0, 0])));
     let mut rock_candy = silent("PDP's Rock Candy, USB", (VENDOR_PDP, PRODUCT_PDP_ROCK_CANDY), report::<14>);
@@ -355,19 +377,21 @@ fn gip() -> Vec<Case> {
         silent("Xbox Series X, USB, no hello", (VENDOR_MICROSOFT, PRODUCT_XBOX_SERIES_X), report::<44>),
         says("Another's for Series X, USB", (VENDOR_PDP, 0xfff0), [1, 0], GAMEPAD, &[CAN_SHARE], report::<32>),
         says("Another's for Series X that says when, USB", (VENDOR_PDP, 0xfff0), [1, 0], GAMEPAD, &[CAN_SHARE, CAN_SAY_WHEN], report::<44>),
-        says("Another's with no share button, USB", (VENDOR_PDP, 0xfff0), [1, 0], GAMEPAD, &[], report::<32>),
+        says("Another's with no share button, USB", (VENDOR_PDP, 0xfff0), [1, 0], GAMEPAD, &[], report::<32>).knows(NO_SHARE),
         says("Xbox Elite, USB", (VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_ELITE_SERIES_1), [1, 2], GAMEPAD, &[], elites),
         says("Xbox Elite 2, USB, firmware 4", ELITE_2, [4, 8], GAMEPAD, &[CAN_SHARE], report::<18>),
         says("Xbox Elite 2, USB, firmware 5.21", ELITE_2, [5, 21], GAMEPAD, &[CAN_SHARE], report::<44>),
-        says("Xbox Elite 2, USB, firmware 5.13", ELITE_2, [5, 13], GAMEPAD, &[CAN_SHARE], paddles_apart),
+        says("Xbox Elite 2, USB, firmware 5.13", ELITE_2, [5, 13], GAMEPAD, &[CAN_SHARE], paddles_apart)
+            // (SDL asks for its paddles once more at first.)
+            .tidy(|report| report[2] = 0),
         elite_2,
         rock_candy,
-        says("Xbox One arcade stick", (VENDOR_HORI, 0xfff0), [1, 0], "Windows.Xbox.Input.ArcadeStick", &[], report::<30>),
+        says("Xbox One arcade stick", (VENDOR_HORI, 0xfff0), [1, 0], "Windows.Xbox.Input.ArcadeStick", &[], report::<30>).knows(NO_SHARE),
         silent("Razer's Atrox", (VENDOR_RAZER, PRODUCT_RAZER_ATROX), report::<14>),
-        says("Xbox One flight stick", (VENDOR_HORI, 0xfff0), [1, 0], "Microsoft.Xbox.Input.FlightStick", &[], report::<20>),
+        says("Xbox One flight stick", (VENDOR_HORI, 0xfff0), [1, 0], "Microsoft.Xbox.Input.FlightStick", &[], report::<20>).knows(NO_SHARE),
         silent("Thrustmaster's HOTAS One", (VENDOR_THRUSTMASTER, PRODUCT_THRUSTMASTER_T_FLIGHT_HOTAS_ONE), report::<22>),
-        says("PDP's guitar, Xbox One", (VENDOR_PDP, 0x0170), [1, 0], "PDP.Xbox.Guitar.Jaguar", &[], guitars),
-        says("Mad Catz's drums, Xbox One", (VENDOR_MADCATZ, 0x4262), [1, 0], "MadCatz.Xbox.Drums.Glam", &[], report::<6>),
+        says("PDP's guitar, Xbox One", (VENDOR_PDP, 0x0170), [1, 0], "PDP.Xbox.Guitar.Jaguar", &[], guitars).knows(NO_SHARE),
+        says("Mad Catz's drums, Xbox One", (VENDOR_MADCATZ, 0x4262), [1, 0], "MadCatz.Xbox.Drums.Glam", &[], report::<6>).knows(NO_SHARE),
     ]
 }
 
@@ -381,10 +405,11 @@ fn flydigi() -> Vec<Case> {
         case
     };
     // Its own reports, and now and then one that it may be read, or not, or that this has changed.
-    let second: Report = |dice| match dice.roll() % 32 {
+    let second: Report = |dice| match dice.roll() % 128 {
         0 => anyhow(dice, 32, &[3, 0x5a, 0xa5, 0x10, 0, 0, 0, 0, 0, 0, 0]),
         1 => anyhow(dice, 32, &[3, 0x5a, 0xa5, 0x1c, 0, 0, 0, 0]),
         2..=4 => anyhow(dice, 32, &[3, 0x5a, 0xa5, 0x11]),
+        5..=10 => anyhow(dice, 32, &[3, 0x5a, 0xa5, 0x01]),
         _ => anyhow(dice, 32, &[3, 0x5a, 0xa5, 0xef]),
     };
     let takes = |what, product, number: &str, model: u8| {
@@ -411,22 +436,29 @@ fn flydigi() -> Vec<Case> {
 }
 
 fn sinput() -> Vec<Case> {
-    // By what it says it has: its sticks and triggers, and its buttons.
-    let case = |what, product, has: u8, buttons: [u8; 4]| {
+    // By what it says it has, its type and labels, its buttons, and its touchpads with their fingers.
+    let case = |what, product, has: [u8; 2], is: [u8; 2], buttons: [u8; 4], touchpads: [u8; 2]| {
         let mut answer = vec![0; 64];
-        (answer[0], answer[1], answer[4], answer[20]) = (2, 2, has, 1);
+        (answer[0], answer[1], answer[20]) = (2, 2, 1);
+        answer[4..6].copy_from_slice(&has);
+        answer[6..8].copy_from_slice(&is);
+        // (4000 µs between its reports, 8 g and 2000 degrees a second at most.)
+        answer[8..14].copy_from_slice(&[0xa0, 0x0f, 8, 0, 0xd0, 0x07]);
         answer[14..18].copy_from_slice(&buttons);
+        answer[18..20].copy_from_slice(&touchpads);
         let mut case = Case::new(what, (VENDOR_RASPBERRYPI, product), false, |dice| anyhow(dice, 64, &[1]));
         case.script.answers.push(("0302".into(), answer));
-        case
+        // (SDL has what its parts are for its version. Its id has that here too.)
+        case.knows(&[(4, "*", "100")])
     };
     vec![
-        case("SInput, GameCube", PRODUCT_HANDHELDLEGEND_GCULTIMATE, 0xf0, [0xff, 0x3f, 0x0f, 0]),
-        case("SInput, ProGCC", PRODUCT_HANDHELDLEGEND_PROGCC, 0x30, [0xff, 0xff, 0x0f, 0]),
-        case("SInput, all there is", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0xf2, [0xff, 0xff, 0xff, 0x0f]),
-        case("SInput, two touchpads", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0xd0, [0xff, 0x0d, 0xf4, 0x03]),
-        case("SInput, small", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0, [0xff, 0x38, 0x02, 0x05]),
-        case("SInput, right stick", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0x20, [0xff, 0x4c, 0x41, 0x01]),
+        case("SInput, GameCube", PRODUCT_HANDHELDLEGEND_GCULTIMATE, [0xfd, 0], [11, 0x41], [0xff, 0x3f, 0x0f, 0], [0, 0]),
+        case("SInput, ProGCC", PRODUCT_HANDHELDLEGEND_PROGCC, [0x3d, 0], [7, 0x61], [0xff, 0xff, 0x0f, 0], [0, 0]),
+        case("SInput, all there is", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, [0xff, 3], [5, 0x80], [0xff, 0xff, 0xff, 0x0f], [1, 2]),
+        case("SInput, two touchpads", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, [0xd0, 1], [1, 0], [0xff, 0x0d, 0xf4, 0x03], [2, 2]),
+        case("SInput, small", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, [0, 0], [1, 0x20], [0xff, 0x38, 0x02, 0x05], [1, 1]),
+        case("SInput, right stick", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, [0x24, 1], [2, 0], [0xff, 0x4c, 0x41, 0x01], [1, 1]),
+        case("SInput, gyroscope", PRODUCT_BONZIRICHANNEL_FIREBIRD, [0xfa, 2], [5, 0xa0], [0xff, 0xff, 0, 0], [0, 0]),
     ]
 }
 
@@ -577,23 +609,30 @@ fn others() -> Vec<Case> {
             0 => anyhow(dice, 8, &[2]),
             _ => around::<3>(dice, 16, &[1]),
         }),
-        Case::new("SHIELD, second", SHIELD[1], false, |dice| around::<2>(dice, 25, &[1])),
-        Case::new("HORI's for Steam, USB", (VENDOR_HORI, PRODUCT_HORI_STEAM_CONTROLLER), false, |dice| around::<5>(dice, 64, &[7])),
-        Case::new("HORI's for Steam, Bluetooth", (VENDOR_HORI, PRODUCT_HORI_STEAM_CONTROLLER_BT), true, |dice| around::<5>(dice, 20, &[0])),
+        Case::new("SHIELD, second", SHIELD[1], false, |dice| around::<2>(dice, 25, &[1])).tidy(|report| report[2] = 0),
+        Case::new("HORI's for Steam, USB", (VENDOR_HORI, PRODUCT_HORI_STEAM_CONTROLLER), false, |dice| {
+            let mut report = around::<5>(dice, 64, &[7]);
+            report[38..44].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+            report
+        }),
+        Case::new("HORI's for Steam, Bluetooth", (VENDOR_HORI, PRODUCT_HORI_STEAM_CONTROLLER_BT), true, |dice| around::<5>(dice, 25, &[0])),
         Case::new("ZUIKI's Mascon", (VENDOR_ZUIKI, PRODUCT_ZUIKI_MASCON_PRO), false, |dice| around::<2>(dice, 8, &[])),
         Case::new("ZUIKI's Evotop, Bluetooth", (VENDOR_ZUIKI, PRODUCT_ZUIKI_EVOTOP_PC_BT), true, |dice| {
-            let mut report = around::<13>(dice, 17, &[]);
+            let mut report = around::<13>(dice, 29, &[]);
             // (Its triggers have ten bits.)
             [10, 12].into_iter().for_each(|high| report[high] &= 3);
             report
         }),
         eight_bit_do("8BitDo SN30 Pro", PRODUCT_8BITDO_SN30_PRO, whole_8bitdo),
         Case::new("8BitDo SN30 Pro, old", (VENDOR_8BITDO, PRODUCT_8BITDO_SN30_PRO), false, |dice| around::<2>(dice, 9, &[])),
+        eight_bit_do("8BitDo SF30 Pro", PRODUCT_8BITDO_SF30_PRO, whole_8bitdo),
         eight_bit_do("8BitDo Pro 2", PRODUCT_8BITDO_PRO_2, whole_8bitdo),
         eight_bit_do("8BitDo Pro 3", PRODUCT_8BITDO_PRO_3, whole_8bitdo),
         Case::new("8BitDo Ultimate 2", (VENDOR_8BITDO, PRODUCT_8BITDO_ULTIMATE2_WIRELESS), false, whole_8bitdo),
         Case::new("8BitDo Ultimate 3", (VENDOR_8BITDO, PRODUCT_8BITDO_ULTIMATE3), false, whole_8bitdo),
-        Case::new("Xbox 360, wired", (VENDOR_ASTRO, PRODUCT_ASTRO_C40_XBOX360), false, |dice| anyhow(dice, 20, &[0, 20])),
+        Case::new("Xbox 360, wired", (VENDOR_ASTRO, PRODUCT_ASTRO_C40_XBOX360), false, |dice| anyhow(dice, 20, &[0, 20]))
+            // (SDL says it has a touchpad, which is never pressed.)
+            .knows(&[(12, "107fff", "7fff")]),
         Case::new("Xbox 360, raw USB", (0x0e6f, 0xfff0), false, |dice| anyhow(dice, 20, &[0, 20])).raw((0xff, 93, 1)),
         Case::new("Xbox 360, receiver, raw USB", (VENDOR_MICROSOFT, 0xfff0), false, receiver).raw((0xff, 93, 129)),
         Case::new("Xbox 360, receiver", (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRELESS_RECEIVER), false, receiver),
@@ -620,114 +659,237 @@ fn sdl(program: &str, case: &Case, first: &[Vec<u8>]) -> Oracle {
     Oracle::new(&mut command)
 }
 
-/// The same of this library's.
-fn holds(bench: &Bench, upright: bool) -> State {
+/// What this library's holds, and has felt since the last.
+fn holds(bench: &mut Bench, upright: bool) -> State {
+    let felt = std::mem::take(&mut bench.sensed);
     let mut pad = bench.pad?;
     if let (Some((_, Some(half))), false) = (&bench.found, upright) {
         pad = half.sideways(&pad);
     }
-    Some(state(&pad))
+    Some(Held { felt, ..state(&pad) })
 }
 
+/// Something to ask of a gamepad, as SDL is asked and as ours is. `player` is whose it is, and isn't asked again.
+fn asks(dice: &mut Dice, player: &mut Option<u8>) -> (String, Ask) {
+    let [a, b, c, ..] = std::array::from_fn::<_, 3, _>(|_| dice.roll() as u16);
+    // (SDL doesn't ask again for one that has no end, which a controller may end by itself. This does.)
+    let length = [100, 600, 1100, 2700, 6300, 60_000][dice.below(6)];
+    let lasts = Duration::from_millis(length);
+    // (Now and then they are told to stop.)
+    let motors = if dice.roll() % 4 == 0 { [0; 2] } else { [a, b] };
+    match dice.below(8) {
+        0 => {
+            let to = [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8)];
+            *player = to.into_iter().cycle().skip(dice.below(10)).find(|to| to != player).unwrap();
+            (format!("p{}", player.map_or(-1, i32::from)), Ask::Player(*player))
+        }
+        1..=2 => (format!("m{} {} {length}", motors[0], motors[1]), Ask::Rumble(motors, lasts)),
+        3..=4 => (format!("t{} {} {length}", motors[0], motors[1]), Ask::RumbleTriggers(motors, lasts)),
+        5 => {
+            let color = [a, b, c].map(|part| part as u8);
+            (format!("c{} {} {}", color[0], color[1], color[2]), Ask::Light(color))
+        }
+        6 => {
+            let on = dice.roll() % 4 != 0;
+            (format!("s{}", u8::from(on)), Ask::Sensors(on))
+        }
+        _ => {
+            let length = 1 + dice.below(47);
+            let report = dice.bytes(length);
+            (format!("e{}", hex(&report)), Ask::Send(report))
+        }
+    }
+}
+
+/// What one of the two has sent its controller and the other hasn't yet, with how many steps ago that was.
+#[derive(Default)]
+struct Sent {
+    sdl: Vec<(u32, String)>,
+    ours: Vec<(u32, String)>,
+}
+
+impl Sent {
+    /// Take what each has sent now, and leave what both have. What one has only is said a step later: where a step ends
+    /// is nothing that either knows.
+    fn differ(&mut self, sdl: &str, bench: &mut Bench, tidy: fn(&mut Vec<u8>)) -> Option<String> {
+        let words = |kind: char, sent: Vec<Vec<u8>>| sent.into_iter().map(move |report| (kind, report));
+        let ours: Vec<_> = words('w', std::mem::take(&mut bench.written)).chain(words('f', std::mem::take(&mut bench.set))).collect();
+        let sdl = sdl.split_whitespace().map(|word| {
+            let mut report: Vec<u8> = word.as_bytes()[1..].chunks(2).map(|two| u8::from_str_radix(str::from_utf8(two).unwrap(), 16).unwrap()).collect();
+            // (What this has its hidapi send a report as it is by.)
+            if let Some(rest) = report.strip_prefix(b"MAGIC0") {
+                report = [&[0], rest].concat();
+            }
+            (word.chars().next().unwrap(), report)
+        });
+        let tidied = |(kind, mut report): (char, Vec<u8>)| {
+            tidy(&mut report);
+            (0, format!("{kind}{}", hex(&report)))
+        };
+        // (One that comes twice is as good as one: a rumble that is asked for again just as its time has come.)
+        let (mut sdl, mut ours): (Vec<_>, Vec<_>) = (sdl.map(tidied).collect(), ours.into_iter().map(tidied).collect());
+        sdl.dedup();
+        ours.dedup();
+        self.sdl.extend(sdl);
+        self.ours.extend(ours);
+        self.sdl.retain(|(_, sent)| self.ours.iter().position(|(_, ours)| ours == sent).map(|at| self.ours.remove(at)).is_none());
+        let late = |sent: &mut Vec<(u32, String)>| {
+            sent.iter_mut().for_each(|(age, _)| *age += 1);
+            sent.extract_if(.., |(age, _)| *age > 1).map(|(_, report)| report).collect::<Vec<_>>()
+        };
+        let (sdl, ours) = (late(&mut self.sdl), late(&mut self.ours));
+        (!sdl.is_empty() || !ours.is_empty()).then(|| format!("    SDL  sent {sdl:?}\n    ours sent {ours:?}"))
+    }
+}
+
+/// What differs of one case, and what was compared.
+fn compare(program: &str, case: Case) -> (String, bool) {
+    let mut dice = Dice::NEW;
+    let first: Vec<_> = case.hello.clone().into_iter().chain(case.talks.then(|| (case.report)(&mut dice))).collect();
+    let mut oracle = sdl(program, &case, &first);
+    let Case { what, info, script, upright, triggers, report, tidy, knows, .. } = case;
+    let mut bench = Bench::new(info, script, &first);
+    if bench.found.is_none() {
+        return (format!("{what}: no driver"), false);
+    }
+
+    let mut differ = Vec::new();
+    let (mut states, mut sents, mut abouts, mut felts) = (0, 0, 0, 0);
+    // How many steps SDL has had its gamepad for, and where each axis started if it has hardly moved since.
+    let (mut age, mut start) = (0, [Some(0); 6]);
+    // How far SDL's clock for the sensors is from ours, since they were asked for.
+    let mut clocks = None;
+    let mut sent = Sent::default();
+    let (mut player, mut passed) = (None, None);
+    for round in 0..=2000 {
+        let mut step = String::new();
+        let mut sdl = None;
+        if round == 0 {
+            sdl = Some(oracle.answer());
+            step = "at first".into();
+        } else if age > 12 && dice.roll() % 4 == 0 {
+            let (line, ask) = asks(&mut dice, &mut player);
+            if let Ask::Sensors(_) = ask {
+                clocks = None;
+            }
+            step = format!("{}, ", line.trim_start());
+            let _ = oracle.ask(&line);
+            bench.asks(ask);
+        }
+        if round % 100 == 99 {
+            // It says nothing for longer than a controller does.
+            (0..3).for_each(|_| sdl = Some(oracle.ask("w250")));
+            step += "quiet";
+        }
+        let says = if sdl.is_none() { Some(report(&mut dice)) } else { None };
+        if let Some(says) = &says {
+            sdl = Some(oracle.ask(&format!("r{}", hex(says))));
+            step += &hex(says);
+        }
+        // As much time has to pass for ours as has for SDL, which may have waited for its controller.
+        let now: u64 = oracle.say("n").parse().unwrap();
+        bench.wait(Duration::from_millis(now - passed.replace(now).unwrap_or(now)));
+        if let Some(says) = &says {
+            bench.says(says);
+        }
+        let (sdl, ours) = (sdl.flatten(), holds(&mut bench, upright));
+
+        let was = age;
+        age = if sdl.is_some() { age + 1 } else { 0 };
+        let same = match (&sdl, &ours) {
+            // SDL leaves out up to three reports once a controller has come. They are there for it all the same.
+            // (At rest, an axis it turns around is at -1, and a trigger that isn't there is half pressed.)
+            (Some(held), Some(_)) if age <= 3 && held.buttons.is_empty() && held.axes.iter().all(|at| matches!(at, -1 | 0 | 16383)) => {
+                start = [None; 6];
+                true
+            }
+            (Some(held), Some(our_held)) => {
+                states += 1;
+                let axes = held.axes.iter().zip(&our_held.axes).zip(&mut start).zip([2, 2, 2, 2, triggers, triggers]).all(|(((sdl, ours), start), near)| {
+                    // (SDL leaves an axis where it started till it has moved some way from there, and what it cuts off
+                    // here is rounded.)
+                    let still = *start.get_or_insert(*sdl) == *sdl;
+                    if !still {
+                        *start = Some(i32::MAX);
+                    }
+                    (*sdl, *ours) == (16383, 0) || sdl.abs_diff(*ours) <= if still { 32767 / 80 + near } else { near }
+                });
+                felts += held.felt.len();
+                let felt = held.felt.len() == our_held.felt.len()
+                    && held.felt.iter().zip(&our_held.felt).all(|(sdl, ours)| {
+                        let [theirs, at] = [sdl.at, ours.at].map(|at| at.as_nanos() as i128);
+                        let apart = *clocks.get_or_insert(theirs - at);
+                        sdl.sensor == ours.sensor && near(sdl.felt, ours.felt) && (theirs - at - apart).abs() <= 2000
+                    });
+                held.buttons == our_held.buttons && axes && felt && held.same_besides(our_held)
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            differ.push(format!("  {round}: {step}\n    SDL  {sdl:?}\n    ours {ours:?}"));
+        }
+
+        let reports = oracle.say("l");
+        if (was == 0) != (age == 0) || age <= 4 {
+            // It has come or gone: each sets it up as it does. From then on it is the first player's.
+            if was == 0 && age == 1 {
+                player = Some(0);
+                bench.asks(Ask::Player(player));
+                clocks = None;
+            }
+            // (By now they have seen all there is to know of it.)
+            if age == 4 {
+                let (sdl, ours) = (oracle.say("i"), crate::oracle::in_words(&bench.info));
+                abouts += 1;
+                let mut pairs = sdl.split('\t').zip(ours.split('\t')).enumerate();
+                if !pairs.all(|(at, (sdl, ours))| sdl == ours || knows.iter().any(|(of, theirs, better)| *of == at && ["*", sdl].contains(theirs) && *better == ours)) {
+                    differ.push(format!("  {round}: it is\n    SDL  {sdl}\n    ours {ours}"));
+                }
+            }
+            sent = Sent::default();
+            let ours = (std::mem::take(&mut bench.written), std::mem::take(&mut bench.set));
+            // (To look at what each starts with, which isn't compared.)
+            if std::env::var("ANYPAD_START").is_ok() {
+                let ours = [ours.0, ours.1].map(|sent| sent.iter().map(|sent| hex(sent)).collect::<Vec<_>>().join(" "));
+                println!("{what}, {round}:\n    SDL  {reports}\n    ours {}, features {}", ours[0], ours[1]);
+            }
+        } else {
+            sents += reports.split_whitespace().count();
+            if let Some(how) = sent.differ(&reports, &mut bench, tidy) {
+                differ.push(format!("  by {round}: {step}\n{how}"));
+            }
+        }
+    }
+    let how = differ.iter().take(4).map(|step| format!("\n{step}")).collect::<String>();
+    let said = format!("{what}: {states} states, {felts} feelings, {sents} reports sent and {abouts} gamepads compared, {} differ{how}", differ.len());
+    (said, differ.is_empty())
+}
+
+/// Some can be chosen by what is in their names: ANYPAD_CASES="Xbox, Luna".
 #[test]
 #[ignore = "needs SDL: tools/against-sdl/build.sh"]
 fn against_sdl() {
     let program = std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program tools/against-sdl/build.sh made");
-    let mut failed = false;
-    for case in [playstation(), playstation_3(), switch(), xbox_one(), gip(), flydigi(), sinput(), valve(), gamecube(), switch_2(), others()].into_iter().flatten() {
-        let mut dice = Dice::NEW;
-        let first: Vec<_> = case.hello.clone().into_iter().chain(case.talks.then(|| (case.report)(&mut dice))).collect();
-        let mut oracle = sdl(&program, &case, &first);
-        let Case { what, info, script, upright, triggers, report, .. } = case;
-        let id = info.id;
-        let mut bench = Bench::new(info, script, &first);
-        assert!(bench.found.is_some(), "{what}: no driver");
-
-        let (mut compared, mut differ) = (0, Vec::new());
-        // How many steps SDL has had its gamepad for, and where each axis started if it has hardly moved since.
-        let (mut age, mut start) = (0, [Some(0); 6]);
-        let mut compare = |step: String, sdl: State, ours: State| {
-            age = if sdl.is_some() { age + 1 } else { 0 };
-            let same = match (&sdl, &ours) {
-                // SDL leaves out up to three reports once a controller has come. They are there for it all the same.
-                // (At rest, an axis it turns around is at -1, and a trigger that isn't there is half pressed.)
-                (Some((held, axes)), Some(_)) if age <= 3 && held.is_empty() && axes.iter().all(|at| matches!(at, -1 | 0 | 16383)) => {
-                    start = [None; 6];
-                    true
+    let chosen = std::env::var("ANYPAD_CASES").unwrap_or_default();
+    let all = [playstation(), playstation_3(), switch(), xbox_one(), gip(), flydigi(), sinput(), valve(), gamecube(), switch_2(), others()];
+    let is_chosen = |case: &Case| chosen.is_empty() || chosen.split(", ").any(|part| case.what.contains(part));
+    let cases: Vec<_> = all.into_iter().flatten().filter(is_chosen).map(|case| Mutex::new(Some(case))).collect();
+    let (next, results) = (AtomicUsize::new(0), Mutex::new(BTreeMap::new()));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(case) = cases.get(next.load(Ordering::Relaxed)).and(Some(next.fetch_add(1, Ordering::Relaxed))) {
+                    if let Some(taken) = cases.get(case).and_then(|case| case.lock().unwrap().take()) {
+                        let result = compare(&program, taken);
+                        results.lock().unwrap().insert(case, result);
+                    }
                 }
-                (Some((held, axes)), Some((our_held, our_axes))) => {
-                    compared += 1;
-                    held == our_held
-                        && axes.iter().zip(our_axes).zip(&mut start).zip([2, 2, 2, 2, triggers, triggers]).all(|(((sdl, ours), start), near)| {
-                            // (SDL leaves an axis where it started till it has moved some way from there, and what it
-                            // cuts off here is rounded.)
-                            let still = *start.get_or_insert(*sdl) == *sdl;
-                            if !still {
-                                *start = Some(i32::MAX);
-                            }
-                            (*sdl, *ours) == (16383, 0) || sdl.abs_diff(*ours) <= if still { 32767 / 80 + near } else { near }
-                        })
-                }
-                (None, None) => true,
-                _ => false,
-            };
-            if !same {
-                differ.push(format!("  {step}\n    SDL  {sdl:?}\n    ours {ours:?}"));
-            }
-        };
-        compare("at first".into(), oracle.answer(), holds(&bench, upright));
-        for round in 0..2000 {
-            let (step, sdl) = if round % 100 == 99 {
-                // It says nothing for longer than a controller does.
-                bench.wait(Duration::from_millis(600));
-                ("quiet".into(), oracle.ask("w600"))
-            } else {
-                let step = report(&mut dice);
-                bench.wait(Duration::from_millis(300));
-                bench.says(&step);
-                (hex(&step), oracle.ask(&format!("r{}", hex(&step))))
-            };
-            compare(format!("{round}: {step}"), sdl, holds(&bench, upright));
+            });
         }
-        // Whose it is, which some show.
-        let mut lit = 0;
-        for player in 1..=8 {
-            // What lights it was last sent, but for a count and the rumble beside a Switch's.
-            let last = |sent: Vec<Vec<u8>>| {
-                // (Nor what keeps it talking, when the dice have it say nothing that is whole for a while.)
-                let nudges = |report: &[u8]| report[..2] == [0x80, 0x04] || report[2..].iter().all(|byte| *byte == 0);
-                let mut last = sent.into_iter().rfind(|report| !nudges(report))?;
-                if id.0 == VENDOR_NINTENDO && last[0] == 0x01 {
-                    last[1..10].fill(0);
-                }
-                Some(hex(&last))
-            };
-            drop((oracle.sent(), std::mem::take(&mut bench.written)));
-            let mut stays = oracle.ask(&format!("p{player}")).is_some();
-            bench.asks(Ask::Player(Some(player)));
-            if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) {
-                // (It is asked twenty times for an answer, for which SDL has the clock wait.)
-                bench.wait(Duration::from_secs(3));
-            }
-            for _ in 0..4 {
-                let step = report(&mut dice);
-                bench.wait(Duration::from_millis(300));
-                bench.says(&step);
-                stays &= oracle.ask(&format!("r{}", hex(&step))).is_some();
-            }
-            let (sdl, ours) = (last(oracle.sent()), last(std::mem::take(&mut bench.written)));
-            // (SDL takes one that comes back for the first player's again.)
-            if !stays {
-                continue;
-            }
-            lit += usize::from(sdl.is_some());
-            if sdl != ours {
-                differ.push(format!("  player {player}\n    SDL  {sdl:?}\n    ours {ours:?}"));
-            }
-        }
-        println!("{what}: {compared} states and {lit} lights compared, {} of 2009 steps differ", differ.len());
-        differ.iter().take(3).for_each(|step| println!("{step}"));
-        failed |= !differ.is_empty();
-    }
-    assert!(!failed, "a driver differs from SDL's");
+    });
+    let results = results.into_inner().unwrap();
+    results.values().for_each(|(said, _)| println!("{said}"));
+    println!("{} of {} controllers match", results.values().filter(|(_, same)| *same).count(), cases.len());
+    assert!(results.len() == cases.len() && results.values().all(|(_, same)| *same), "a driver differs from SDL's");
 }

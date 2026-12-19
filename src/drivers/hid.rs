@@ -5,18 +5,22 @@
 mod against_sdl;
 mod controller;
 mod descriptor;
+mod eight_bit_do;
 mod flydigi;
 mod gamecube;
 mod gip;
+mod hori;
 mod plain;
 mod playstation;
 mod playstation3;
+mod shield;
 mod sinput;
 mod steam_controller;
 mod switch;
 mod switch2;
 mod xbox360;
 mod xbox_one;
+mod zuiki;
 
 #[cfg(all(test, target_os = "linux"))]
 pub use controller::bench::answer;
@@ -42,14 +46,14 @@ const DRIVERS: [&Kind; 23] = [
     &gamecube::ADAPTER,
     &gamecube::EVORETRO,
     &plain::LUNA,
-    &plain::SHIELD,
+    &shield::SHIELD,
     &playstation3::DUALSHOCK_3,
     &playstation3::OTHERS,
     &playstation::DUALSHOCK_4,
     &playstation::DUALSENSE,
     &plain::STADIA,
     &steam_controller::FIRST,
-    &plain::HORI,
+    &hori::HORI,
     &steam_controller::DECK,
     &steam_controller::SECOND,
     &switch::SWITCH,
@@ -58,10 +62,10 @@ const DRIVERS: [&Kind; 23] = [
     &xbox360::WIRELESS,
     &gip::GIP,
     &xbox_one::BLUETOOTH,
-    &plain::EIGHT_BIT_DO,
+    &eight_bit_do::EIGHT_BIT_DO,
     &flydigi::FLYDIGI,
     &sinput::SINPUT,
-    &plain::ZUIKI,
+    &zuiki::ZUIKI,
 ];
 
 /// A kind of controller.
@@ -77,6 +81,12 @@ const SETTLES: Duration = Duration::from_millis(10);
 
 /// How long a controller that always has something to say may say nothing before it is looked after.
 const QUIET: Duration = Duration::from_millis(500);
+
+/// How long one that always has something to say may take to, at first.
+const FIRST: Duration = Duration::from_millis(100);
+
+/// The pull of the earth, in m/s².
+const GRAVITY: f32 = 9.806_65;
 
 /// A HID device, as its system lists it.
 #[derive(Clone, Debug, Default)]
@@ -108,6 +118,8 @@ impl Listed {
     fn info(&self, pad_type: PadType) -> Info {
         use Button::*;
         let (name, (vendor, product)) = (self.name(), self.id);
+        // (One that speaks another's protocol is what it looks like.)
+        let pad_type = Some(devices::pad_type(self.id, Some(&name), true)).filter(|shown| *shown != PadType::Standard).unwrap_or(pad_type);
         let bus = if self.bluetooth { bus::BLUETOOTH } else { bus::USB };
         Info {
             pad_type,
@@ -178,6 +190,16 @@ fn bytes<const N: usize>(report: &[u8], at: usize) -> Option<[u8; N]> {
     report.get(at..at + N)?.try_into().ok()
 }
 
+/// A number of two bytes, or 0 if there is none there.
+fn number(report: &[u8], at: usize) -> f32 {
+    bytes(report, at).map_or(0.0, |number| f32::from(i16::from_le_bytes(number)))
+}
+
+/// Strengths in a byte each.
+fn coarse(motors: [u16; 2]) -> [u8; 2] {
+    motors.map(|strength| (strength >> 8) as u8)
+}
+
 /// Numbers of 12 bits each, two in three bytes.
 fn twelves<const N: usize>(packed: &[u8]) -> [u16; N] {
     std::array::from_fn(|at| {
@@ -233,9 +255,14 @@ fn dpad(pad: &mut Pad, around: u8) {
     pad.set(Button::DPadLeft, matches!(around, 5..=7));
 }
 
+/// A number's hex digits.
+fn digits(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// An address as a serial number.
 fn address(bytes: impl IntoIterator<Item = u8>) -> String {
-    bytes.into_iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.into_iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join("-")
 }
 
 /// An Xbox One controller's hello, and what it answers when it is asked what it is.
