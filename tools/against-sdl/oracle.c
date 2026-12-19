@@ -7,8 +7,9 @@
  * What the controller says: f<hex> is a feature report, r<hex> an input report it has sent before it is opened, and
  * a<hex>=<hex> an input report it answers an output report with that starts with the first, in which dots are any
  * digits. c<hex>=<hex> is the same for the commands it takes on its second USB interface, and d<hex> is its report
- * descriptor. Then each line of input is r<hex>, an input report, or w<milliseconds>, a wait. Each is answered with the
- * gamepad's state: "-" if there is none, or its buttons' bits and its six axes.
+ * descriptor. Then each line of input is r<hex>, an input report, w<milliseconds>, a wait, or p<number>, the player
+ * whose it is from now on. Each is answered with the gamepad's state: "-" if there is none, or its buttons' bits and its
+ * six axes. l is answered with what it has been sent since the last one and hasn't answered.
  */
 #include "SDL_internal.h"
 #include <SDL3/SDL.h>
@@ -32,6 +33,9 @@ static int queued, answering, commanding;
 /* What the second interface has still to say. */
 static Report answered;
 static int handle;
+/* What it has been sent and hasn't answered. */
+static Report sent[64];
+static int sending;
 
 Uint64 SDL_GetTicksNS(void) { return now; }
 Uint64 SDL_GetTicks(void) { return SDL_NS_TO_MS(now); }
@@ -61,6 +65,15 @@ static void push(Report report)
     }
     queue[queued++] = report;
 }
+static void log_sent(const unsigned char *data, size_t length)
+{
+    if (sending == SDL_arraysize(sent)) {
+        memmove(sent, sent + 1, --sending * sizeof(*sent));
+    }
+    sent[sending].length = (int)SDL_min(length, sizeof(sent->data));
+    memcpy(sent[sending].data, data, sent[sending].length);
+    ++sending;
+}
 static const Report *find(const Answer *answers, int count, const unsigned char *data, size_t length)
 {
     for (int i = 0; i < count; ++i) {
@@ -84,6 +97,8 @@ int SDL_hid_write(SDL_hid_device *dev, const unsigned char *data, size_t length)
     const Report *said = find(answers, answering, data, length);
     if (said) {
         push(*said);
+    } else {
+        log_sent(data, length);
     }
     return (int)length;
 }
@@ -146,6 +161,7 @@ static int usb_bulk(libusb_device_handle *handle, unsigned char endpoint, unsign
     if (!(endpoint & LIBUSB_ENDPOINT_IN)) {
         const Report *said = find(commands, commanding, data, length);
         answered = said ? *said : (Report){ 0 };
+        log_sent(data, length);
         *moved = length;
         return 0;
     }
@@ -204,9 +220,10 @@ static wchar_t *wide(const char *text)
     return copy;
 }
 
+static SDL_Gamepad *pad;
+
 static void answer(void)
 {
-    static SDL_Gamepad *pad;
     static SDL_JoystickID id;
     int count = 0;
     SDL_JoystickID *ids;
@@ -285,7 +302,21 @@ int main(int argc, char **argv)
     }
     answer();
     while (fgets(line, sizeof(line), stdin)) {
-        if (line[0] == 'r') {
+        if (line[0] == 'l') {
+            for (int i = 0; i < sending; ++i) {
+                for (int at = 0; at < sent[i].length; ++at) {
+                    printf("%02x", sent[i].data[at]);
+                }
+                putchar(' ');
+            }
+            putchar('\n');
+            fflush(stdout);
+            sending = 0;
+            continue;
+        }
+        if (line[0] == 'p') {
+            SDL_SetGamepadPlayerIndex(pad, atoi(line + 1));
+        } else if (line[0] == 'r') {
             /* (Long enough after the last that no button is held back, and too short to seem gone.) */
             now += SDL_MS_TO_NS(300);
             push(read_hex(line + 1));

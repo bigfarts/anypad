@@ -1,7 +1,7 @@
 //! Controllers that speak SInput, an open protocol that has them say what parts they have
 //! (<https://docs.handheldlegend.com/s/sinput>).
 
-use super::plain::run;
+use super::plain::run_lit;
 use super::{Controller, Gone, Kind, TRIGGERS, address, bytes, place, trigger_buttons};
 use crate::platform::desktop::ids::*;
 use crate::platform::pads::Pad;
@@ -37,7 +37,13 @@ fn sinput(controller: &mut Controller) -> Result<(), Gone> {
     })?;
     let Some(answer) = answer else { return Ok(()) };
     let parts = Parts::new(answer[2], [answer[13], answer[14], answer[15]]);
-    run(controller, Some(address(answer[18..].iter().copied())), None, |pad, report| parts.held(pad, report))
+    let is_lit = answer[2] & 0x02 != 0;
+    let lights = |player: u8| {
+        let mut lights = vec![0; 48];
+        lights[..3].copy_from_slice(&[0x03, 0x03, player.saturating_add(1)]);
+        is_lit.then_some(lights)
+    };
+    run_lit(controller, Some(address(answer[18..].iter().copied())), None, lights, |pad, report| parts.held(pad, report))
 }
 
 /// What a controller has.

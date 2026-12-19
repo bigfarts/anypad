@@ -1,6 +1,7 @@
 //! The controllers that say what they hold from the start, with nothing to set up: Google's Stadia, Amazon's Luna,
 //! NVIDIA's SHIELD, HORI's for Steam, ZUIKI's and 8BitDo's.
 
+use super::controller::LOOKS;
 use super::{Controller, Gone, Kind, address, bytes, dpad, place, press, stick, sticks, trigger_buttons, triggers};
 use crate::platform::desktop::ids::*;
 use crate::platform::pads::Pad;
@@ -92,6 +93,17 @@ pub(super) fn run(
     controller: &mut Controller,
     serial: Option<String>,
     first: Option<Vec<u8>>,
+    read: impl FnMut(&mut Pad, &[u8]) -> Option<()>,
+) -> Result<(), Gone> {
+    run_lit(controller, serial, first, |_| None, read)
+}
+
+/// The same for one with lights: `lights` is the report that has them show whose it is.
+pub(super) fn run_lit(
+    controller: &mut Controller,
+    serial: Option<String>,
+    first: Option<Vec<u8>>,
+    lights: impl Fn(u8) -> Option<Vec<u8>>,
     mut read: impl FnMut(&mut Pad, &[u8]) -> Option<()>,
 ) -> Result<(), Gone> {
     let mut pad = Pad::default();
@@ -99,9 +111,15 @@ pub(super) fn run(
         read(&mut pad, &first);
     }
     controller.found(serial);
+    controller.holds(pad);
     loop {
-        controller.holds(pad);
-        controller.hear(Duration::MAX, |report| read(&mut pad, report))?;
+        if let Some(lights) = controller.new_player().and_then(&lights) {
+            // (If it has gone, the next read says so.)
+            let _ = controller.write(&lights);
+        }
+        if controller.hear(LOOKS, |report| read(&mut pad, report))?.is_some() {
+            controller.holds(pad);
+        }
     }
 }
 

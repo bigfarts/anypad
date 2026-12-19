@@ -164,6 +164,14 @@ impl Oracle {
         writeln!(self.ask.as_ref().unwrap(), "{line}").unwrap();
         self.answer()
     }
+
+    /// What SDL has sent the controller since this was last asked.
+    pub fn sent(&mut self) -> Vec<Vec<u8>> {
+        writeln!(self.ask.as_ref().unwrap(), "l").unwrap();
+        let line = self.answers.next().expect("the oracle has stopped").unwrap();
+        let bytes = |word: &str| word.as_bytes().chunks(2).map(|two| u8::from_str_radix(std::str::from_utf8(two).unwrap(), 16).unwrap()).collect();
+        line.split_whitespace().map(bytes).collect()
+    }
 }
 
 /// It stops when nothing more is asked.

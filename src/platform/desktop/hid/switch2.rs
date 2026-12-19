@@ -2,12 +2,13 @@
 //! the commands they take beside their HID interface, and say nothing before. (There is no SDL driver for them over
 //! Bluetooth, and none here.)
 
+use super::controller::LOOKS;
+use super::switch::lights;
 use super::{Controller, Gone, Half, Info, Kind, STICKS, TRIGGERS, bytes, place, press, trigger_buttons, twelves};
 use crate::platform::desktop::ids::*;
 use crate::platform::pads::Pad;
 use crate::{Axis, Button::*};
 use std::io;
-use std::time::Duration;
 
 pub(super) const SWITCH_2: Kind = Kind { may_be: |info, _| !info.bluetooth && Model::of(info).is_some(), run };
 
@@ -120,10 +121,14 @@ fn run(controller: &mut Controller) -> Result<(), Gone> {
         }
     };
     controller.found_half(None, if let Model::JoyCon(half) = model { Some(half) } else { None });
-    let mut pad = Pad::default();
+    controller.holds(Pad::default());
     loop {
-        controller.holds(pad);
-        pad = controller.hear(Duration::MAX, |report| held(report, model, &made))?.unwrap_or(pad);
+        if let Some(player) = controller.new_player() {
+            let _ = controller.command(&[0x09, 0x91, 0, 0x07, 0, 8, 0, 0, lights(player), 0, 0, 0, 0, 0, 0, 0]);
+        }
+        if let Some(pad) = controller.hear(LOOKS, |report| held(report, model, &made))? {
+            controller.holds(pad);
+        }
     }
 }
 

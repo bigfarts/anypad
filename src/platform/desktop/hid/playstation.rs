@@ -33,7 +33,29 @@ pub(super) fn may_say_so(id: UsbId, pad_type: PadType) -> bool {
     asked && pad_type == PadType::Standard && id != (VENDOR_MADCATZ, PRODUCT_MADCATZ_SAITEK_SIDE_PANEL_CONTROL_DECK)
 }
 
-/// What a controller of another maker's has besides a pad's buttons, by what it says when asked.
+/// What a controller has besides a pad's buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Parts {
+    guitar: Guitar,
+    /// A light of any color.
+    light: bool,
+    /// The five lights of a DualSense, that show whose it is.
+    player_lights: bool,
+}
+
+/// Sony's own.
+const SONYS: Parts = Parts { guitar: Guitar { pickups: false, tilt: false, whammy: false }, light: true, player_lights: true };
+
+impl Parts {
+    /// Ask another maker's if it is one of a console's, which answers with the console's own `mark`.
+    fn ask(controller: &mut Controller, mark: u8) -> Option<Parts> {
+        let answer = controller.feature(3, 64).ok().filter(|answer| answer.len() == 48 && answer[2] == mark)?;
+        let has = |bit: u8| answer[5] == 1 && answer[24] & bit != 0;
+        let guitar = Guitar { pickups: has(1), tilt: has(2), whammy: has(4) };
+        Some(Parts { guitar, light: answer[4] & 0x04 != 0, player_lights: answer[20] & 0x80 != 0 })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Guitar {
     pickups: bool,
@@ -42,13 +64,6 @@ struct Guitar {
 }
 
 impl Guitar {
-    /// Ask a controller if it is one of a console's, which answers with the console's own `mark`.
-    fn ask(controller: &mut Controller, mark: u8) -> Option<Guitar> {
-        let answer = controller.feature(3, 64).ok().filter(|answer| answer.len() == 48 && answer[2] == mark)?;
-        let has = |bit: u8| answer[5] == 1 && answer[24] & bit != 0;
-        Some(Guitar { pickups: has(1), tilt: has(2), whammy: has(4) })
-    }
-
     /// Put a guitar's own parts where a PlayStation 3's guitar has them.
     fn add(self, pad: &mut Pad, [pickup, whammy, tilt]: [u8; 3]) {
         const PICKUPS: [f32; 5] = [24576.0, 11008.0, -1792.0, -13568.0, -26880.0];
@@ -79,6 +94,59 @@ fn held(places: [u8; 4], [first, second, third]: [u8; 3], triggers: [u8; 2]) -> 
     pad
 }
 
+/// The light's red, green and blue for each player: the first four as a PlayStation 4 has them.
+fn color(player: u8, [orange, teal, white]: [[u8; 3]; 3]) -> [u8; 3] {
+    let colors = [[0x00, 0x00, 0x40], [0x40, 0x00, 0x00], [0x00, 0x40, 0x00], [0x20, 0x00, 0x20], orange, teal, white];
+    colors[usize::from(player) % colors.len()]
+}
+
+/// A Bluetooth report to send, with what it has to end in.
+fn signed(mut report: Vec<u8>) -> Vec<u8> {
+    let end = report.len() - 4;
+    let crc = crc32([0xa2].into_iter().chain(report[..end].iter().copied()));
+    report[end..].copy_from_slice(&crc.to_le_bytes());
+    report
+}
+
+/// The report that gives a DualShock 4's light the color of its player. Over Bluetooth it switches it to whole reports.
+fn dualshock_4s_light(player: u8, sony: bool, bluetooth: bool) -> Vec<u8> {
+    // What the rest is to change. (Other makers' take the light and the rumble together or not at all.)
+    const LIGHT: u8 = 0x02;
+    const ALL: u8 = 0x07;
+    let color = color(player, [[0x02, 0x01, 0x00], [0x00, 0x01, 0x01], [0x01, 0x01, 0x01]]);
+    let mut report = if bluetooth && sony {
+        // (The second byte is how often it reports too: every 4 ms.)
+        [&[0x11, 0xc4, 0, LIGHT, 0, 0, 0, 0][..], &color, &[0; 67]].concat()
+    } else {
+        [&[0x05, if sony { LIGHT } else { ALL }, 0, 0, 0, 0][..], &color, &[0; 23]].concat()
+    };
+    if bluetooth {
+        report = signed(report);
+    }
+    report
+}
+
+/// What a report changes of a DualSense's lights: that of any color, whatever it shows by itself, and the five.
+const COLOR: u8 = 0x04;
+const RESET: u8 = 0x08;
+const FIVE: u8 = 0x10;
+
+/// The report that changes some of a DualSense's lights to its player's. Over Bluetooth, one that changes nothing
+/// switches it to whole reports.
+fn dualsenses_lights(changes: u8, player: u8, bluetooth: bool) -> Vec<u8> {
+    // (The sixth bit has them change at once.)
+    const PLAYERS: [u8; 7] = [0x04, 0x0a, 0x15, 0x1b, 0x1f, 0x11, 0x0e];
+    let mut state = [0; 47];
+    state[1] = changes;
+    if changes & FIVE != 0 {
+        state[43] = PLAYERS[usize::from(player) % PLAYERS.len()] | 0x20;
+    }
+    if changes & COLOR != 0 {
+        state[44..].copy_from_slice(&color(player, [[0x20, 0x10, 0x00], [0x00, 0x10, 0x10], [0x10, 0x10, 0x10]]));
+    }
+    if bluetooth { signed([&[0x31, 0x00, 0x10][..], &state, &[0; 28]].concat()) } else { [&[0x02][..], &state].concat() }
+}
+
 /// Whether a Bluetooth report is whole: it ends in a CRC of itself and the byte the radio had before it.
 fn whole(report: &[u8]) -> bool {
     report.split_last_chunk().is_some_and(|(said, crc)| crc32([0xa1].into_iter().chain(said.iter().copied())) == u32::from_le_bytes(*crc))
@@ -104,10 +172,13 @@ impl Clock {
 fn dualshock_4(controller: &mut Controller) -> Result<(), Gone> {
     let (id, bluetooth) = (controller.info.id, controller.info.bluetooth);
     let sony = id.0 == VENDOR_SONY;
-    let says = if sony { None } else { Guitar::ask(controller, 0x27) };
+    let says = if sony { Some(SONYS) } else { Parts::ask(controller, 0x27) };
     if controller.pad_type != PadType::Ps4 && says.is_none() {
         return Ok(());
     }
+    let parts = says.unwrap_or_default();
+    // (These say they have a light, and hang if they are sent one.)
+    let is_lit = parts.light && !matches!(id, (VENDOR_PDP, PRODUCT_VICTRIX_FS_PRO | PRODUCT_VICTRIX_FS_PRO_V2));
     let nacons_dongle = id == (VENDOR_NACON_ALT, PRODUCT_NACON_REVOLUTION_5_PRO_PS4_WIRELESS);
     let dongle = nacons_dongle || id == (VENDOR_SONY, PRODUCT_SONY_DS4_DONGLE);
     let asked = if sony && id.1 != PRODUCT_SONY_DS4_STRIKEPAD && !bluetooth {
@@ -116,12 +187,16 @@ fn dualshock_4(controller: &mut Controller) -> Result<(), Gone> {
         None
     };
     let whole_reports = !bluetooth || !sony || matches!(controller.read(FIRST)?.as_deref(), Some([0x11..=0x19, ..]));
-    let mut reports = DualShock4 { whole_reports, clock: nacons_dongle.then(Clock::default), guitar: says.unwrap_or_default(), trust: 0 };
+    let mut reports = DualShock4 { whole_reports, clock: nacons_dongle.then(Clock::default), guitar: parts.guitar, trust: 0 };
     controller.found(asked);
     if !dongle {
         controller.holds(Pad::default());
     }
     loop {
+        if let Some(player) = controller.new_player().filter(|_| is_lit) {
+            // (If it has gone, the next read says so.)
+            let _ = controller.write(&dualshock_4s_light(player, sony, bluetooth));
+        }
         match controller.hear(QUIET, |report| reports.held(report))? {
             Some(pad) => controller.holds(pad),
             None if dongle => controller.away(),
@@ -194,12 +269,14 @@ impl DualShock4 {
 fn dualsense(controller: &mut Controller) -> Result<(), Gone> {
     let (id, bluetooth) = (controller.info.id, controller.info.bluetooth);
     let sony = id.0 == VENDOR_SONY;
-    let says = if sony { None } else { Guitar::ask(controller, 0x28) };
+    let says = if sony { Some(SONYS) } else { Parts::ask(controller, 0x28) };
     if controller.pad_type != PadType::Ps5 && says.is_none() {
         return Ok(());
     }
+    let parts = says.unwrap_or_default();
+    let lights = if parts.light { COLOR } else { 0 } | if parts.player_lights { FIVE } else { 0 };
     let whole_reports = controller.read(FIRST)?.is_some_and(|report| report.len() == 64 || report.first() == Some(&0x31));
-    // (Asking one for this switches it to whole reports, so one that isn't is left as it is.)
+    // (Asking one for this switches it to whole reports, which it is only once the program reads it.)
     let asked = if sony && whole_reports { controller.feature(9, 64).ok().as_deref().and_then(serial) } else { None };
     let dongle = matches!(
         id,
@@ -210,7 +287,8 @@ fn dualsense(controller: &mut Controller) -> Result<(), Gone> {
         whole_reports,
         edge: id == (VENDOR_SONY, PRODUCT_SONY_DS5_EDGE),
         clock: dongle.then(Clock::default),
-        guitar: says.unwrap_or_default(),
+        guitar: parts.guitar,
+        shown: !bluetooth || !sony,
     };
     controller.found(asked);
     // Without whole reports, it can't be asked over Bluetooth if it is there: that would switch it to them.
@@ -218,7 +296,23 @@ fn dualsense(controller: &mut Controller) -> Result<(), Gone> {
     if shows(whole_reports) {
         controller.holds(Pad::default());
     }
+    // Whose it is, if its lights are still to be told, and whether they listen.
+    let (mut player, mut is_reset) = (None, !bluetooth);
     loop {
+        if let Some(new) = controller.new_player().filter(|_| lights != 0) {
+            player = Some(new);
+            if bluetooth && !reports.whole_reports {
+                // (One that has been on for a while listens already, and another maker's may never have whole reports.)
+                let _ = controller.write(&dualsenses_lights(0, new, bluetooth));
+                let _ = controller.write(&dualsenses_lights(lights, new, bluetooth));
+            }
+        }
+        if reports.shown && (!bluetooth || reports.whole_reports) && let Some(player) = player.take() {
+            if !std::mem::replace(&mut is_reset, true) {
+                let _ = controller.write(&dualsenses_lights(RESET & lights << 1, player, bluetooth));
+            }
+            let _ = controller.write(&dualsenses_lights(lights, player, bluetooth));
+        }
         match controller.hear(QUIET, |report| reports.held(report))? {
             Some(pad) => controller.holds(pad),
             None if !shows(reports.whole_reports) => controller.away(),
@@ -236,7 +330,13 @@ struct DualSense {
     /// For a dongle, which a controller can go from.
     clock: Option<Clock>,
     guitar: Guitar,
+    /// Whether it has shown that it is connected, which its light does for ten seconds over Bluetooth. It doesn't listen
+    /// till then.
+    shown: bool,
 }
+
+/// How far a DualSense's clock is when that is over.
+const SHOWN: u32 = 10_200_000;
 
 impl DualSense {
     fn held(&mut self, report: &[u8]) -> Option<Pad> {
@@ -253,6 +353,7 @@ impl DualSense {
             }
             [0x31, _, state @ ..] if whole(report) => {
                 self.whole_reports = true;
+                self.shown |= bytes(state, 27).is_some_and(|clock| u32::from_le_bytes(clock) >= SHOWN);
                 self.state(state)
             }
             _ => None,
@@ -297,7 +398,8 @@ mod tests {
         report
     }
 
-    fn signed(mut report: Vec<u8>) -> Vec<u8> {
+    /// With the CRC of a report it sends.
+    fn sent(mut report: Vec<u8>) -> Vec<u8> {
         let end = report.len() - 4;
         let crc = crc32([0xa1].into_iter().chain(report[..end].iter().copied()));
         report[end..].copy_from_slice(&crc.to_le_bytes());
@@ -321,7 +423,7 @@ mod tests {
     #[test]
     fn a_dualsense_is_read_wired_and_not() {
         let set = [(7, 0x28), (8, 0x10), (9, 0x04), (5, 255)];
-        for (bluetooth, said) in [(false, report(1, 64, 1, 7, &set)), (true, signed(report(0x31, 78, 2, 7, &set)))] {
+        for (bluetooth, said) in [(false, report(1, 64, 1, 7, &set)), (true, sent(report(0x31, 78, 2, 7, &set)))] {
             let pad = bench(DS5, bluetooth, &[], std::slice::from_ref(&said)).says(&said).unwrap();
             assert_eq!(buttons(&pad), [Button::South, Button::Back, Button::Misc1]);
             assert_eq!(pad.axis(Axis::TriggerRight), 1.0);
@@ -351,9 +453,34 @@ mod tests {
         let mut says = |report: &[u8]| buttons(&dualshock.says(report).unwrap());
         assert_eq!(says(&south), [Button::South]);
         for _ in 0..4 {
-            assert_eq!(says(&signed(east.clone())), [Button::East]);
+            assert_eq!(says(&sent(east.clone())), [Button::East]);
         }
         assert_eq!([says(&south), says(&south)], [[Button::East], [Button::South]]);
+    }
+
+    /// Over Bluetooth a DualSense is switched to its whole reports, and its lights are left till it has shown that it is
+    /// connected. What has been sent to it, by the first byte that says what it changes:
+    #[test]
+    fn a_dualsense_is_lit() {
+        let changes = |bench: &mut Bench, at: usize| std::mem::take(&mut bench.written).iter().map(|report| report[at]).collect::<Vec<_>>();
+        let mut wired = bench(DS5, false, &[], &[]);
+        wired.is_players(1);
+        wired.says(&report(1, 64, 1, 7, &[]));
+        assert_eq!(changes(&mut wired, 2), [COLOR | FIVE]);
+
+        let mut wireless = bench(DS5, true, &[], &[]);
+        wireless.is_players(1);
+        wireless.says(&report(1, 10, 1, 4, &[]));
+        assert_eq!(changes(&mut wireless, 4), [0, COLOR | FIVE]);
+        let [low, middle, high, highest] = SHOWN.to_le_bytes();
+        wireless.says(&sent(report(0x31, 78, 2, 7, &[(27, low), (28, middle), (29, high - 1), (30, highest)])));
+        assert_eq!(changes(&mut wireless, 4), []);
+        let whole = sent(report(0x31, 78, 2, 7, &[(27, low), (28, middle), (29, high), (30, highest)]));
+        wireless.says(&whole);
+        assert_eq!(changes(&mut wireless, 4), [RESET, COLOR | FIVE]);
+        wireless.is_players(0);
+        wireless.says(&whole);
+        assert_eq!(changes(&mut wireless, 4), [COLOR | FIVE]);
     }
 
     /// A dongle is there before its controller, which is there while the clock runs.

@@ -12,7 +12,7 @@ use super::Backend;
 use super::pads::{Pad, Pads};
 use crate::{Axis, Button, Error, Event};
 use objc2::rc::Retained;
-use objc2_game_controller::{GCController, GCExtendedGamepad};
+use objc2_game_controller::{GCController, GCControllerPlayerIndex, GCExtendedGamepad};
 
 pub struct Gamepads {
     pads: Pads<usize>,
@@ -37,6 +37,18 @@ impl Backend for Gamepads {
             // SAFETY: a property of a controller the framework listed, read on the thread that polls.
             if let Some(gamepad) = unsafe { controller.extendedGamepad() } {
                 self.pads.update(&key(controller), read(&gamepad));
+            }
+        }
+        // Those with lights show whose they are. (The framework has no more than four players.)
+        for (pad, player) in self.pads.players() {
+            let player = if player < 4 { GCControllerPlayerIndex(player.into()) } else { GCControllerPlayerIndex::IndexUnset };
+            for controller in self.held.iter().filter(|controller| key(controller) == *pad) {
+                // SAFETY: a property of a controller the framework listed, on the thread that polls.
+                unsafe {
+                    if controller.playerIndex() != player {
+                        controller.setPlayerIndex(player);
+                    }
+                }
             }
         }
         self.pads.take()

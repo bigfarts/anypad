@@ -19,7 +19,7 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::{ClassType, available, msg_send};
 use objc2_core_foundation::{CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, CFRunLoopObserverContext, kCFRunLoopCommonModes};
 use objc2_foundation::NSString;
-use objc2_game_controller::{GCController, GCControllerAxisInput, GCControllerButtonInput, GCControllerElement, GCDevice, GCSystemGestureState};
+use objc2_game_controller::{GCController, GCControllerPlayerIndex, GCControllerAxisInput, GCControllerButtonInput, GCControllerElement, GCDevice, GCSystemGestureState};
 use objc2_io_kit::IOHIDDevice;
 use std::ffi::c_void;
 use std::sync::Arc;
@@ -89,7 +89,17 @@ impl Watching {
                 self.controllers.push((controller, reading));
             }
         }
-        self.controllers.iter_mut().filter_map(|(_, reading)| reading.as_mut()).for_each(Reading::look);
+        for (controller, reading) in &mut self.controllers {
+            let Some(reading) = reading else { continue };
+            reading.look();
+            if let Some(player) = reading.line.player(0).filter(|player| reading.player != Some(*player)) {
+                reading.player = Some(player);
+                // (The framework has no more than four.)
+                let player = if player < 4 { GCControllerPlayerIndex(player.into()) } else { GCControllerPlayerIndex::IndexUnset };
+                // SAFETY: a property of a controller the framework listed, on the main thread.
+                unsafe { controller.setPlayerIndex(player) };
+            }
+        }
     }
 }
 
@@ -99,6 +109,8 @@ struct Reading {
     buttons: Vec<Retained<GCControllerButtonInput>>,
     numbered: Numbered,
     held: Option<Pad>,
+    /// Whose it has been said to be.
+    player: Option<u8>,
     line: Line,
 }
 
@@ -129,6 +141,7 @@ impl Reading {
             buttons: layout.buttons.iter().filter_map(|name| get(name)?.downcast().ok()).collect(),
             numbered: layout.numbered(),
             held: None,
+            player: None,
             line,
         })
     }

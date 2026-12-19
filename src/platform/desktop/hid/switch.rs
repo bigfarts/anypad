@@ -196,18 +196,32 @@ impl Range {
     }
 }
 
+/// The four lights for each player, as the console has them.
+pub(super) const PLAYERS: [u8; 8] = [0x1, 0x3, 0x7, 0xf, 0x9, 0x5, 0xd, 0x6];
+
+/// Which of them are on for one.
+pub(super) fn lights(player: u8) -> u8 {
+    PLAYERS[usize::from(player) % PLAYERS.len()]
+}
+
 /// The kinds of reports with what it holds.
 const WHOLE: u8 = 0x30;
 const WHOLE_AND_MORE: u8 = 0x31;
 const SIMPLE: u8 = 0x3f;
 
+// Commands:
+const WHO: u8 = 0x02;
+const REPORTS: u8 = 0x03;
+const STORED: u8 = 0x10;
+const LIGHTS: u8 = 0x30;
+
 /// A command that USB has and Bluetooth hasn't, to send reports over it.
 const USE_USB: [u8; 2] = [0x80, 4];
 
 fn run(controller: &mut Controller) -> Result<(), Gone> {
-    let (id, bluetooth) = (controller.info.id, controller.info.bluetooth);
+    let id = controller.info.id;
     let input_only = devices::kind(id) == devices::Kind::SwitchInputOnly;
-    let mut serial = None;
+    let (mut serial, mut simple, mut count) = (None, false, 0);
     let mut reports = Reports {
         model: if lists::GAMECUBE.contains(&id) { Model::GameCube } else { Model::Pro },
         input_only,
@@ -217,14 +231,28 @@ fn run(controller: &mut Controller) -> Result<(), Gone> {
     };
     if !input_only {
         let Some(found) = set_up(controller) else { return Ok(()) };
-        (serial, reports.ranges) = (found.serial, found.ranges);
+        (serial, reports.ranges, simple, count) = (found.serial, found.ranges, found.simple, found.count);
         if reports.model != Model::GameCube {
             reports.model = found.model;
         }
     }
     controller.found_half(serial, if let Model::JoyCon(half) = reports.model { Some(half) } else { None });
     controller.holds(Pad::default());
+    let _changed = simple.then(|| controller.changed());
+    let gone = read(controller, &mut reports, &mut count);
+    if simple && !controller.wanted() {
+        // Others may only know the reports it started with.
+        let _ = Talk::to(controller, &mut count).tell(REPORTS, &[SIMPLE]);
+    }
+    gone
+}
+
+fn read(controller: &mut Controller, reports: &mut Reports, count: &mut u8) -> Result<(), Gone> {
+    let (id, bluetooth, input_only) = (controller.info.id, controller.info.bluetooth, reports.input_only);
     loop {
+        if !input_only && let Some(player) = controller.new_player() {
+            Talk::to(controller, count).command(LIGHTS, &[lights(player)]);
+        }
         // How long it may say nothing at all. (With simple reports it says only what changes.)
         let quiet = match (bluetooth, reports.whole) {
             _ if input_only => Duration::MAX,
@@ -248,18 +276,16 @@ struct Found {
     model: Model,
     serial: Option<String>,
     ranges: [Range; 4],
+    /// Whether it had simple reports, as far as is known.
+    simple: bool,
+    /// How many commands it has been sent.
+    count: u8,
 }
 
 fn set_up(controller: &mut Controller) -> Option<Found> {
     let info = controller.info.clone();
-    let mut talk = Talk {
-        controller,
-        tries: if info.id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) { 20 } else { 5 },
-        // (Each is stillness to all but a few, which take one for noise or don't start with the other.)
-        still: if info.id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_N64_CONTROLLER) { [0x00, 0x00, 0x01, 0x40] } else { [0x00, 0x01, 0x40, 0x40] },
-        count: 0,
-        sent: None,
-    };
+    let mut count = 0;
+    let mut talk = Talk::to(controller, &mut count);
     let who = talk.who();
     let model = Model::of(&info, who.map(|(model, _)| model));
     if cfg!(target_os = "macos") {
@@ -272,26 +298,40 @@ fn set_up(controller: &mut Controller) -> Option<Found> {
     let ranges = talk.ranges()?;
     // Over Bluetooth it starts with the simple reports, where a Joy-Con's stick is a d-pad.
     let kind = if talk.sent == Some(WHOLE_AND_MORE) { WHOLE_AND_MORE } else { WHOLE };
-    talk.command(0x03, &[kind]);
+    let simple = matches!(talk.sent, None | Some(SIMPLE));
+    talk.command(REPORTS, &[kind]);
     if !info.bluetooth {
         send(talk.controller, &USE_USB).ok()?;
     }
-    Some(Found { model, serial: who.map(|(_, serial)| address(serial)), ranges })
+    Some(Found { model, serial: who.map(|(_, serial)| address(serial)), ranges, simple, count })
 }
 
-/// What is asked of a controller before it is read.
+/// What is asked of a controller, mostly before it is read.
 struct Talk<'a, 'b> {
     controller: &'a mut Controller<'b>,
     /// How often to ask before it must have no answer.
     tries: usize,
     /// What its motors do, which goes with every command.
     still: [u8; 4],
-    count: u8,
+    /// How many commands it has been sent, up to 16.
+    count: &'a mut u8,
     /// The kind of reports it sent by itself, if it did.
     sent: Option<u8>,
 }
 
-impl Talk<'_, '_> {
+impl<'a, 'b> Talk<'a, 'b> {
+    fn to(controller: &'a mut Controller<'b>, count: &'a mut u8) -> Talk<'a, 'b> {
+        let id = controller.info.id;
+        Talk {
+            controller,
+            tries: if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) { 20 } else { 5 },
+            // (Each is stillness to all but a few, which take one for noise or don't start with the other.)
+            still: if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_N64_CONTROLLER) { [0x00, 0x00, 0x01, 0x40] } else { [0x00, 0x01, 0x40, 0x40] },
+            count,
+            sent: None,
+        }
+    }
+
     /// Wait for a report that is wanted, for so long at most. (If the controller has gone, sending the next command
     /// fails.)
     fn hear(&mut self, wait: Duration, wanted: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
@@ -306,11 +346,9 @@ impl Talk<'_, '_> {
     }
 
     /// Send a command till it is answered.
-    fn ask(&mut self, command: impl Fn(u8) -> Vec<u8>, answers: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+    fn ask(&mut self, send: impl Fn(&mut Self) -> std::io::Result<()>, answers: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
         for _ in 0..self.tries {
-            let command = command(self.count);
-            self.count = (self.count + 1) % 16;
-            send(self.controller, &command).ok()?;
+            send(self).ok()?;
             // (An answer takes about 30 ms.)
             if let Some(answer) = self.hear(Duration::from_millis(100), &answers) {
                 return Some(answer);
@@ -321,16 +359,22 @@ impl Talk<'_, '_> {
 
     /// A command of USB's.
     fn ask_usb(&mut self, command: u8) -> Option<Vec<u8>> {
-        self.ask(|_| vec![0x80, command], |report| report.starts_with(&[0x81, command]))
+        self.ask(|talk| send(talk.controller, &[0x80, command]), |report| report.starts_with(&[0x81, command]))
+    }
+
+    /// Send a command, whatever the answer is.
+    fn tell(&mut self, command: u8, with: &[u8]) -> std::io::Result<()> {
+        let report = [&[0x01, *self.count], &self.still[..], &self.still, &[command], with].concat();
+        *self.count = (*self.count + 1) % 16;
+        send(self.controller, &report)
     }
 
     fn command(&mut self, command: u8, with: &[u8]) -> Option<Vec<u8>> {
-        let still = self.still;
         self.ask(
-            |count| [&[0x01, count], &still[..], &still, &[command], with].concat(),
+            |talk| talk.tell(command, with),
             |report| {
                 // (Where it is asked for something stored, the answer says what again.)
-                let stored = command != 0x10 || report.get(15..).is_some_and(|report| report.starts_with(with));
+                let stored = command != STORED || report.get(15..).is_some_and(|report| report.starts_with(with));
                 matches!(report, [0x21, ..]) && report.get(13).is_some_and(|says| says & 0x80 != 0) && report.get(14) == Some(&command) && stored
             },
         )
@@ -339,7 +383,7 @@ impl Talk<'_, '_> {
     /// The number of what it is, and its address.
     fn who(&mut self) -> Option<(u8, [u8; 6])> {
         if self.controller.info.bluetooth {
-            let answer = self.command(0x02, &[])?;
+            let answer = self.command(WHO, &[])?;
             Some((*answer.get(17)?, bytes(&answer, 19)?))
         } else {
             let answer = self.ask_usb(0x01)?;
@@ -360,7 +404,7 @@ impl Talk<'_, '_> {
 
     fn stored<const N: usize>(&mut self, at: u16) -> Option<[u8; N]> {
         let [low, high] = at.to_le_bytes();
-        bytes(&self.command(0x10, &[low, high, 0, 0, N as u8])?, 20)
+        bytes(&self.command(STORED, &[low, high, 0, 0, N as u8])?, 20)
     }
 
     /// Where its sticks go, by its owner if they have set that and by its maker if not.
@@ -567,6 +611,32 @@ pub(super) mod tests {
         script.answers.push(owners(false));
         let pad = Bench::new(pro(), script, &[]).says(&whole([0; 3], [2145, 2100, 2350, 2000])).unwrap();
         assert_eq!(STICKS.map(|axis| pad.axis(axis)), [0.5, 0.0, 0.5, 0.0]);
+    }
+
+    /// It shows whose it is, and has its simple reports back when nobody wants it any more.
+    #[test]
+    fn it_is_lit_and_put_back() {
+        let mut bench = Bench::new(pro(), Script { answers: answers(3), ..Script::default() }, &[]);
+        bench.written.clear();
+        bench.is_players(2);
+        bench.says(&whole([0; 3], [2000; 4]));
+        bench.wait(Duration::from_secs(1));
+        let lights: Vec<_> = bench.written.drain(..).map(|said| [said[10], said[11]]).collect();
+        assert_eq!(lights, [[LIGHTS, 0x7]; 5], "asked till it must have no answer");
+        assert!(bench.says(&whole([0; 3], [2000; 4])).is_some() && bench.written.is_empty());
+        bench.goes();
+        assert!(bench.written.is_empty(), "it has gone");
+
+        let mut script = Script { answers: answers(3), ..Script::default() };
+        script.answers.retain(|(asked, _)| !asked.ends_with("03"));
+        for (first, back) in [(SIMPLE, true), (WHOLE, false)] {
+            let script = Script { answers: script.answers.clone(), ..Script::default() };
+            let mut bench = Bench::new(pro(), script, &[[&[first][..], &[0; 48]].concat()]);
+            bench.written.clear();
+            bench.is_left();
+            let said: Vec<_> = bench.written.iter().map(|said| [said[10], said[11]]).collect();
+            assert_eq!(said, if back { vec![[REPORTS, SIMPLE]] } else { vec![] });
+        }
     }
 
     #[test]

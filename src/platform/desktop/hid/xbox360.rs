@@ -1,11 +1,12 @@
 //! The Xbox 360's controllers, wired and through the wireless receiver, and the many made like them.
 
+use super::controller::LOOKS;
+use super::plain::run_lit;
 use super::{Controller, Gone, Info, Kind, place, press, sticks, triggers};
 use crate::Button::*;
 use crate::platform::desktop::devices::PadType;
 use crate::platform::desktop::ids::*;
 use crate::platform::pads::Pad;
-use std::time::Duration;
 
 pub(super) const WIRED: Kind = Kind { may_be: wired_may_be, run: wired };
 
@@ -51,12 +52,15 @@ fn wireless_may_be(info: &Info, pad_type: PadType) -> bool {
 
 fn wired(controller: &mut Controller) -> Result<(), Gone> {
     let up = if controller.info.driver_360 || steams_own(&controller.info) { -1 } else { 1 };
-    controller.found(None);
-    let mut pad = Pad::default();
-    loop {
-        controller.holds(pad);
-        pad = controller.hear(Duration::MAX, |report| if report.first() == Some(&0) { held(report, up) } else { None })?.unwrap_or(pad);
-    }
+    run_lit(controller, None, None, |player| Some(vec![0x01, 0x03, light(player)]), |pad, report| {
+        *pad = held(report, up).filter(|_| report[0] == 0)?;
+        Some(())
+    })
+}
+
+/// What has one of the four lights around the guide button on.
+fn light(player: u8) -> u8 {
+    6 + player % 4
 }
 
 /// A receiver, which has an interface for each of four controllers.
@@ -68,6 +72,9 @@ fn wireless(controller: &mut Controller) -> Result<(), Gone> {
     controller.found(None);
     let mut here = false;
     loop {
+        if let Some(player) = controller.new_player() {
+            let _ = controller.write(&[0x00, 0x00, 0x08, 0x40 + light(player), 0, 0, 0, 0, 0, 0, 0, 0]);
+        }
         enum Said {
             Here(bool),
             Holds(Pad),
@@ -79,7 +86,7 @@ fn wireless(controller: &mut Controller) -> Result<(), Gone> {
             [0x00, kind, _, _, state @ ..] if state.len() == 25 && kind & 1 != 0 => held(state, 1).map(Said::Holds),
             _ => None,
         };
-        match controller.hear(Duration::MAX, said)? {
+        match controller.hear(LOOKS, said)? {
             Some(Said::Here(now)) if now != here => {
                 here = now;
                 if here { controller.holds(Pad::default()) } else { controller.away() }
@@ -122,5 +129,25 @@ mod tests {
         assert!(bench.says(&[0x08, 0x80]).is_some());
         assert_eq!(buttons(&bench.says(&said).unwrap()), [South]);
         assert_eq!(bench.says(&[0x08, 0x00]), None);
+    }
+
+    /// It shows whose it is once it is there, and again if it has been away.
+    #[test]
+    fn a_light_shows_whose_it_is() {
+        let info = Info { id: (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRELESS_RECEIVER), ..Info::default() };
+        let mut bench = Bench::new(info, Script::default(), &[]);
+        bench.written.clear();
+        let mut lights = |player: Option<u8>, says: &[u8]| {
+            player.into_iter().for_each(|player| bench.is_players(player));
+            bench.says(says);
+            bench.wait(LOOKS);
+            std::mem::take(&mut bench.written).into_iter().map(|report| report[3]).collect::<Vec<_>>()
+        };
+        assert_eq!(lights(Some(1), &[0x08, 0x00]), []);
+        assert_eq!(lights(None, &[0x08, 0x80]), [0x47]);
+        assert_eq!(lights(None, &[0x08, 0x80]), []);
+        assert_eq!(lights(Some(6), &[0x08, 0x80]), [0x48]);
+        assert_eq!(lights(None, &[0x08, 0x00]), []);
+        assert_eq!(lights(None, &[0x08, 0x80]), [0x48]);
     }
 }

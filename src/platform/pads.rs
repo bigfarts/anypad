@@ -82,9 +82,16 @@ impl Pad {
 /// The pads known, by the backend's own key for each (a controller's address, a device's id), with their [`Id`]s
 /// and state, and the events not handed out yet.
 pub(crate) struct Pads<K> {
-    known: HashMap<K, (Id, Pad)>,
+    known: HashMap<K, Known>,
     next_id: u32,
     queue: Vec<Event>,
+}
+
+struct Known {
+    id: Id,
+    /// Which player's it is, from 0: the lowest number that was free when it came.
+    player: u8,
+    pad: Pad,
 }
 
 impl<K> Default for Pads<K> {
@@ -96,19 +103,20 @@ impl<K> Default for Pads<K> {
 impl<K: std::hash::Hash + Eq + Clone> Pads<K> {
     /// The pad `key` is there: `Connected` if it is new, with an [`Id`] never given before and its state at rest.
     pub fn connect(&mut self, key: &K) -> Id {
-        if let Some((id, _)) = self.known.get(key) {
-            return *id;
+        if let Some(known) = self.known.get(key) {
+            return known.id;
         }
         let id = Id(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
-        self.known.insert(key.clone(), (id, Pad::default()));
+        let player = (0..u8::MAX).find(|player| self.known.values().all(|known| known.player != *player)).unwrap_or(u8::MAX);
+        self.known.insert(key.clone(), Known { id, player, pad: Pad::default() });
         self.queue.push(Event { pad: id, kind: EventKind::Connected });
         id
     }
 
     /// The pad `key` is gone: `Disconnected`, if it was known.
     pub fn disconnect(&mut self, key: &K) {
-        if let Some((id, _)) = self.known.remove(key) {
+        if let Some(Known { id, .. }) = self.known.remove(key) {
             self.queue.push(Event { pad: id, kind: EventKind::Disconnected });
         }
     }
@@ -116,7 +124,7 @@ impl<K: std::hash::Hash + Eq + Clone> Pads<K> {
     /// Every pad but those to keep is gone, the first that came first.
     #[cfg_attr(not(desktop), allow(dead_code))]
     pub fn retain(&mut self, keep: impl Fn(&K) -> bool) {
-        let mut gone: Vec<(Id, K)> = self.known.iter().filter(|(key, _)| !keep(key)).map(|(key, (id, _))| (*id, key.clone())).collect();
+        let mut gone: Vec<(Id, K)> = self.known.iter().filter(|(key, _)| !keep(key)).map(|(key, known)| (known.id, key.clone())).collect();
         gone.sort_by_key(|(id, _)| id.0);
         gone.iter().for_each(|(_, key)| self.disconnect(key));
     }
@@ -124,13 +132,19 @@ impl<K: std::hash::Hash + Eq + Clone> Pads<K> {
     /// The state of the pad `key` as last seen (at rest for one not known).
     #[cfg_attr(not(any(android, test)), allow(dead_code))]
     pub fn state(&self, key: &K) -> Pad {
-        self.known.get(key).map(|(_, pad)| *pad).unwrap_or_default()
+        self.known.get(key).map(|known| known.pad).unwrap_or_default()
+    }
+
+    /// Which player's each pad is, from 0. (A browser's and Android's can't be told.)
+    #[cfg_attr(not(any(desktop, target_vendor = "apple")), allow(dead_code))]
+    pub fn players(&self) -> impl Iterator<Item = (&K, u8)> {
+        self.known.iter().map(|(key, known)| (key, known.player))
     }
 
     /// The pad `key` holds `now` (connected first if new): an event for each button and axis that changed.
     pub fn update(&mut self, key: &K, now: Pad) {
         let id = self.connect(key);
-        let Some((_, was)) = self.known.get_mut(key) else { return };
+        let Some(Known { pad: was, .. }) = self.known.get_mut(key) else { return };
         for button in BUTTONS {
             if now.held(button) != was.held(button) {
                 let kind = if now.held(button) { EventKind::Pressed(button) } else { EventKind::Released(button) };
@@ -167,6 +181,22 @@ mod tests {
     fn the_orders_are_the_enums() {
         assert!(BUTTONS.iter().enumerate().all(|(at, b)| *b as usize == at));
         assert!(AXES.iter().enumerate().all(|(at, a)| *a as usize == at));
+    }
+
+    /// A new pad has the lowest number that is free, and keeps it.
+    #[test]
+    fn players_have_the_lowest_numbers() {
+        let mut pads = Pads::<u32>::default();
+        let mut numbers = |gone: &[u32], come: &[u32]| {
+            gone.iter().for_each(|key| pads.disconnect(key));
+            come.iter().for_each(|key| pads.update(key, Pad::default()));
+            let mut numbers: Vec<(u32, u8)> = pads.players().map(|(key, player)| (*key, player)).collect();
+            numbers.sort_unstable();
+            numbers
+        };
+        assert_eq!(numbers(&[], &[5, 6, 7]), [(5, 0), (6, 1), (7, 2)]);
+        assert_eq!(numbers(&[5, 6], &[]), [(7, 2)]);
+        assert_eq!(numbers(&[], &[8, 9, 10]), [(7, 2), (8, 0), (9, 1), (10, 3)]);
     }
 
     /// A new pad is connected before its first change; each change is one edge; jitter under the threshold is no

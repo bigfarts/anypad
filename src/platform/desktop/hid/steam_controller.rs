@@ -261,6 +261,7 @@ fn first(controller: &mut Controller) -> Result<(), Gone> {
         return Ok(());
     }
     controller.found(None);
+    let _changed = controller.changed();
     let gone = read_first(controller, !dongle);
     // It is a mouse again for the system. (If it has gone, this does nothing.)
     for command in [vec![DEFAULT_MAPPINGS], vec![DEFAULT_SETTINGS, 0], set(&[(RIGHT_TRACKPAD, MOUSE)])] {

@@ -107,6 +107,12 @@ fn playstation() -> Vec<Case> {
         (answer[0], answer[2], answer[4], answer[5], answer[24]) = (3, mark, 0x40, kind, parts);
         answer
     };
+    // With these lights too.
+    let shows = |mark, light: u8, player_lights| {
+        let mut answer: Vec<u8> = says(mark, 0, 0);
+        (answer[4], answer[20]) = (0x40 | light, player_lights);
+        answer
+    };
     let dualshock: Report = |dice| around::<5>(dice, 64, &[1]);
     // (SDL leaves out the first report once it has opened this one, so with another left out it would seem gone.)
     let nacons: Report = |dice| {
@@ -134,6 +140,8 @@ fn playstation() -> Vec<Case> {
         Case::new("DualShock 4's dongle, empty", (VENDOR_SONY, PRODUCT_SONY_DS4_DONGLE), false, dualshock),
         Case::new("Nacon's PS4 dongle", (VENDOR_NACON_ALT, PRODUCT_NACON_REVOLUTION_5_PRO_PS4_WIRELESS), false, nacons).has(&says(0x27, 0, 0)),
         Case::new("PS4 guitar", (VENDOR_CRKD, 0xfff0), false, ps4_guitar).has(&says(0x27, 1, 7)),
+        Case::new("PS4 pad with a light", (VENDOR_HORI, 0xfff0), false, dualshock).has(&shows(0x27, 4, 0)),
+        Case::new("PDP's Victrix, PS4", (VENDOR_PDP, PRODUCT_VICTRIX_FS_PRO_V2), false, dualshock).has(&shows(0x27, 4, 0)),
         Case::new("DualSense, USB", (VENDOR_SONY, 0x0ce6), false, dualsense),
         Case::new("DualSense, Bluetooth", (VENDOR_SONY, 0x0ce6), true, |dice| signed(dice, 78, &[0x31])),
         Case::new("DualSense, Bluetooth, short", (VENDOR_SONY, 0x0ce6), true, |dice| anyhow(dice, 10, &[1])),
@@ -141,6 +149,8 @@ fn playstation() -> Vec<Case> {
         Case::new("Razer's PS5 dongle", (VENDOR_RAZER, PRODUCT_RAZER_WOLVERINE_V2_PRO_PS5_WIRELESS), false, dualsense),
         Case::new("PS5 guitar", (VENDOR_CRKD, 0xfff0), false, ps5_guitar).has(&says(0x28, 1, 7)),
         Case::new("PS5 pad", (VENDOR_HORI, 0xfff0), false, dualsense).has(&says(0x28, 0, 0)),
+        Case::new("PS5 pad with a light", (VENDOR_HORI, 0xfff0), false, dualsense).has(&shows(0x28, 4, 0)),
+        Case::new("PS5 pad with five", (VENDOR_HORI, 0xfff0), false, dualsense).has(&shows(0x28, 0, 0x80)),
     ]
 }
 
@@ -412,7 +422,7 @@ fn sinput() -> Vec<Case> {
     vec![
         case("SInput, GameCube", PRODUCT_HANDHELDLEGEND_GCULTIMATE, 0xf0, [0xff, 0x3f, 0x0f, 0]),
         case("SInput, ProGCC", PRODUCT_HANDHELDLEGEND_PROGCC, 0x30, [0xff, 0xff, 0x0f, 0]),
-        case("SInput, all there is", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0xf0, [0xff, 0xff, 0xff, 0x0f]),
+        case("SInput, all there is", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0xf2, [0xff, 0xff, 0xff, 0x0f]),
         case("SInput, two touchpads", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0xd0, [0xff, 0x0d, 0xf4, 0x03]),
         case("SInput, small", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0, [0xff, 0x38, 0x02, 0x05]),
         case("SInput, right stick", PRODUCT_HANDHELDLEGEND_SINPUT_GENERIC, 0x20, [0xff, 0x4c, 0x41, 0x01]),
@@ -628,6 +638,7 @@ fn against_sdl() {
         let first: Vec<_> = case.hello.clone().into_iter().chain(case.talks.then(|| (case.report)(&mut dice))).collect();
         let mut oracle = sdl(&program, &case, &first);
         let Case { what, info, script, upright, triggers, report, .. } = case;
+        let id = info.id;
         let mut bench = Bench::new(info, script, &first);
         assert!(bench.found.is_some(), "{what}: no driver");
 
@@ -677,7 +688,43 @@ fn against_sdl() {
             };
             compare(format!("{round}: {step}"), sdl, holds(&bench, upright));
         }
-        println!("{what}: {compared} states compared, {} of 2001 steps differ", differ.len());
+        // Whose it is, which some show.
+        let mut lit = 0;
+        for player in 1..=8 {
+            // What lights it was last sent, but for a count and the rumble beside a Switch's.
+            let last = |sent: Vec<Vec<u8>>| {
+                // (Nor what keeps it talking, when the dice have it say nothing that is whole for a while.)
+                let nudges = |report: &[u8]| report[..2] == [0x80, 0x04] || report[2..].iter().all(|byte| *byte == 0);
+                let mut last = sent.into_iter().rfind(|report| !nudges(report))?;
+                if id.0 == VENDOR_NINTENDO && last[0] == 0x01 {
+                    last[1..10].fill(0);
+                }
+                Some(hex(&last))
+            };
+            drop((oracle.sent(), std::mem::take(&mut bench.written)));
+            let mut stays = oracle.ask(&format!("p{player}")).is_some();
+            bench.is_players(player);
+            if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) {
+                // (It is asked twenty times for an answer, for which SDL has the clock wait.)
+                bench.wait(Duration::from_secs(3));
+            }
+            for _ in 0..4 {
+                let step = report(&mut dice);
+                bench.wait(Duration::from_millis(300));
+                bench.says(&step);
+                stays &= oracle.ask(&format!("r{}", hex(&step))).is_some();
+            }
+            let (sdl, ours) = (last(oracle.sent()), last(std::mem::take(&mut bench.written)));
+            // (SDL takes one that comes back for the first player's again.)
+            if !stays {
+                continue;
+            }
+            lit += usize::from(sdl.is_some());
+            if sdl != ours {
+                differ.push(format!("  player {player}\n    SDL  {sdl:?}\n    ours {ours:?}"));
+            }
+        }
+        println!("{what}: {compared} states and {lit} lights compared, {} of 2009 steps differ", differ.len());
         differ.iter().take(3).for_each(|step| println!("{step}"));
         failed |= !differ.is_empty();
     }

@@ -19,6 +19,9 @@
 //! Each pad is its own: an [`Event`] says which it came from. Buttons are named by where they are, not by what is
 //! printed on them, so [`Button::South`] is an Xbox pad's A, a PlayStation's cross and a Switch's B.
 //!
+//! A controller with lights for it shows which player's it is: the lowest number that no other has, which it keeps till
+//! it is gone.
+//!
 //! | system | read through |
 //! | --- | --- |
 //! | Windows, macOS, Linux | the controllers themselves over HID, and the system's own interfaces for the rest |
@@ -34,7 +37,12 @@ use platform::Backend;
 
 /// The gamepads attached, and what their players do with them.
 ///
-/// On iOS, make it and poll it on the main thread.
+/// On iOS, make it and poll it on the main thread. On macOS any thread will do, but the controllers that only the system
+/// can read, such as some of Xbox's over USB, are there only while the main thread runs its run loop, as it does for a
+/// window.
+///
+/// Some controllers on a desktop are changed to be read: one of Valve's stops being a mouse. Dropping this puts them
+/// back, for which it may take a tenth of a second.
 pub struct Gamepads(platform::Gamepads);
 
 impl Gamepads {

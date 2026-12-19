@@ -85,6 +85,15 @@ impl Roster {
         self.pads.take()
     }
 
+    /// Which player's each controller is that a gamepad is made of.
+    pub fn players(&self) -> Vec<(Key, u8)> {
+        let of = |made: &Made, player| match *made {
+            Made::Of(key) => [Some((key, player)), None],
+            Made::OfTwo(left, right) => [Some((left, player)), Some((right, player))],
+        };
+        self.pads.players().flat_map(|(made, player)| of(made, player)).flatten().collect()
+    }
+
     /// What the controller holds, if there is one and no other.
     #[cfg(all(test, target_os = "linux"))]
     pub fn only(&self) -> Option<Pad> {
@@ -201,6 +210,25 @@ mod tests {
         // The first goes, so the second is the right one's.
         assert_eq!(take(1, News::Gone), [(1, Disconnected), (2, Disconnected), (3, Connected), (3, Pressed(Button::East))]);
         assert_eq!(take(2, News::Away), [(3, Disconnected), (4, Connected), (4, Pressed(Button::South))]);
+    }
+
+    /// Both halves of a gamepad are the same player's, and a controller that isn't shown is nobody's.
+    #[test]
+    fn players_are_the_gamepads() {
+        let mut roster = Roster::default();
+        let mut players = |key, half, holds| {
+            roster.take(Sent { key: (key, 0), news: found(true, "", half) });
+            if holds {
+                roster.take(Sent { key: (key, 0), news: News::Holds(Pad::default()) });
+            }
+            let mut players: Vec<(u64, u8)> = roster.players().into_iter().map(|(key, player)| (key.0, player)).collect();
+            players.sort_unstable();
+            players
+        };
+        assert_eq!(players(1, None, true), [(1, 0)]);
+        assert_eq!(players(2, Some(Half::Left), true), [(1, 0), (2, 1)]);
+        assert_eq!(players(3, None, false), [(1, 0), (2, 1)]);
+        assert_eq!(players(4, Some(Half::Right), true), [(1, 0), (2, 1), (4, 1)]);
     }
 
     /// What the system reads as a joystick of its own is left to a HID driver, from before it has looked at it. It comes

@@ -4,7 +4,7 @@
 
 use super::{DRIVERS, Half, Info, SETTLES};
 use crate::platform::desktop::devices::{self, PadType, System};
-use crate::platform::desktop::reader::{Line, News, Reader};
+use crate::platform::desktop::reader::{Changed, Line, News, Reader};
 use crate::platform::pads::Pad;
 use std::io;
 use std::time::{Duration, Instant};
@@ -45,15 +45,23 @@ pub(super) struct Controller<'a> {
     device: &'a mut dyn Device,
     line: &'a Line,
     found: bool,
+    /// Whether it is there, and the player it was last said to be, of the first if it has several.
+    here: bool,
+    player: Option<u8>,
 }
 
 /// The system's own way to read a device that is none of the drivers' here, if it has one.
 pub(in crate::platform::desktop) type Otherwise<D> = Box<dyn FnOnce(D, &Line) + Send>;
 
-/// How often a thread that waits looks whether it is still wanted.
-const LOOKS: Duration = Duration::from_millis(500);
+/// How often a thread that waits looks whether it is still wanted. One whose controller says only what is new waits no
+/// longer either, to see whose it is now.
+pub(super) const LOOKS: Duration = Duration::from_millis(500);
 
-impl Controller<'_> {
+impl<'a> Controller<'a> {
+    fn new(info: Info, pad_type: PadType, device: &'a mut dyn Device, line: &'a Line) -> Controller<'a> {
+        Controller { info, pad_type, device, line, found: false, here: false, player: None }
+    }
+
     /// Wait for a report that says something wanted, for so long at most. The others are left.
     pub fn hear<T>(&mut self, wait: Duration, mut said: impl FnMut(&[u8]) -> Option<T>) -> Result<Option<T>, Gone> {
         let until = self.device.now().checked_add(wait);
@@ -130,6 +138,7 @@ impl Controller<'_> {
 
     /// What one of several holds.
     pub fn holds_in(&mut self, which: u8, pad: Pad) {
+        self.here |= which == 0;
         self.line.tell(which, News::Holds(pad));
     }
 
@@ -139,7 +148,27 @@ impl Controller<'_> {
 
     /// One of several is away.
     pub fn away_in(&mut self, which: u8) {
+        if which == 0 {
+            (self.here, self.player) = (false, None);
+        }
         self.line.tell(which, News::Away);
+    }
+
+    /// Which player's it is now, from 0, if this hasn't said so yet. One with lights shows it.
+    pub fn new_player(&mut self) -> Option<u8> {
+        let player = self.line.player(0).filter(|player| self.here && self.player != Some(*player))?;
+        self.player = Some(player);
+        Some(player)
+    }
+
+    /// Whether anybody still wants to hear of it. If not, and it isn't gone, it can be put back as it was.
+    pub fn wanted(&self) -> bool {
+        self.line.wanted()
+    }
+
+    /// See [`Line::changed`].
+    pub fn changed(&self) -> Changed {
+        self.line.changed()
     }
 
     /// Have the first driver that is the one for it read it, till it is gone. It is none's if this says no.
@@ -179,7 +208,7 @@ impl Reader {
             }
             match open() {
                 Ok(mut device) => {
-                    if !(Controller { info, pad_type, device: &mut device, line: &line, found: false }).run()
+                    if !Controller::new(info, pad_type, &mut device, &line).run()
                         && let Some(otherwise) = otherwise
                     {
                         otherwise(device, &line);
@@ -296,7 +325,7 @@ pub(super) mod bench {
         done: Receiver<()>,
         told: Arc<Told>,
         writes: Receiver<Vec<u8>>,
-        _wanting: Arc<()>,
+        wanting: Option<Arc<()>>,
         runs: bool,
         /// What has been written to it and not answered.
         pub written: Vec<Vec<u8>>,
@@ -316,11 +345,11 @@ pub(super) mod bench {
             let pad_type = info.pad_type();
             std::thread::spawn(move || {
                 let mut device = Scripted { script, reports, written, now, till: now, steps: to_do, done: doing };
-                Controller { info, pad_type, device: &mut device, line: &line, found: false }.run();
+                Controller::new(info, pad_type, &mut device, &line).run();
                 // (Whoever waits for it is told that it is gone first.)
                 drop(line);
             });
-            let mut bench = Bench { steps, done, told, writes, _wanting: wanting, runs: true, written: Vec::new(), found: None, pad: None, pads: [None; 4] };
+            let mut bench = Bench { steps, done, told, writes, wanting: Some(wanting), runs: true, written: Vec::new(), found: None, pad: None, pads: [None; 4] };
             bench.catch_up();
             while bench.runs && bench.found.is_none() {
                 bench.wait(Duration::from_millis(1));
@@ -358,6 +387,17 @@ pub(super) mod bench {
         pub fn says(&mut self, report: &[u8]) -> Option<Pad> {
             self.step(Step::Says(report.into()));
             self.pad
+        }
+
+        /// It is this player's from now on.
+        pub fn is_players(&mut self, player: u8) {
+            self.told.set_players(vec![((0, 0), player)]);
+        }
+
+        /// Nobody wants it any more.
+        pub fn is_left(&mut self) {
+            self.wanting = None;
+            self.wait(LOOKS);
         }
 
         pub fn goes(&mut self) {

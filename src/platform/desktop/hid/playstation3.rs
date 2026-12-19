@@ -1,12 +1,13 @@
 //! The PlayStation 3's controllers, and the other makers' that say they are one.
 
-use super::plain::run;
+use super::plain::{run, run_lit};
 use super::playstation::may_say_so;
 use super::{Controller, Gone, Kind, bytes, dpad, press, stick, sticks, trigger_buttons, triggers};
 use crate::Button::*;
 use crate::platform::desktop::devices::PadType;
 use crate::platform::desktop::ids::*;
 use crate::platform::pads::Pad;
+use std::time::Duration;
 
 pub(super) const DUALSHOCK_3: Kind = Kind {
     // (Linux reads them better itself, and Windows doesn't let them be read this way.)
@@ -50,7 +51,18 @@ fn dualshock_3(controller: &mut Controller) -> Result<(), Gone> {
             let _ = controller.write(&answer[..1]);
         }
     }
-    run(controller, None, None, held)
+    // (Its lights blink till it has said something, whatever they are told.)
+    let first = controller.hear(Duration::from_secs(1), |report| held(&mut Pad::default(), report).map(|()| report.to_vec()))?;
+    run_lit(controller, None, first, |player| Some(lights(player)), held)
+}
+
+/// The report that has the light of a player on, of the four there are.
+fn lights(player: u8) -> Vec<u8> {
+    // (How long each goes on and off, which is all the time.)
+    const ON: [u8; 5] = [0xff, 0x27, 0x10, 0x00, 0x32];
+    let mut report = [&[0x01, 0x01, 0xff, 0x00, 0xff, 0x00, 0, 0, 0, 0, 0x02 << (player % 4)], &ON.repeat(4)[..]].concat();
+    report.resize(49, 0);
+    report
 }
 
 fn held(pad: &mut Pad, report: &[u8]) -> Option<()> {
