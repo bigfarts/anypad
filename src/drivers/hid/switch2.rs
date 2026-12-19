@@ -124,7 +124,7 @@ fn run(controller: &mut Controller) -> Result<(), Gone> {
     controller.found_half(controller.info(), if let Model::JoyCon(half) = model { Some(half) } else { None });
     controller.holds(Pad::default());
     loop {
-        match controller.attend(EVER, |report| held(report, model, &made))? {
+        match controller.attend(EVER, |report, _| held(report, model, &made))? {
             Heard::Said(pad) => controller.holds(pad),
             Heard::Asked(_, Ask::Player(Some(player))) => {
                 let _ = controller.command(&[0x09, 0x91, 0, 0x07, 0, 8, 0, 0, lights(player), 0, 0, 0, 0, 0, 0, 0]);

@@ -260,6 +260,14 @@ fn digits(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// A serial number that is an address's digits, with its dashes.
+fn in_pairs(serial: &str) -> String {
+    if serial.len() != 12 || !serial.is_ascii() {
+        return serial.into();
+    }
+    serial.as_bytes().chunks(2).map(String::from_utf8_lossy).collect::<Vec<_>>().join("-")
+}
+
 /// An address as a serial number.
 fn address(bytes: impl IntoIterator<Item = u8>) -> String {
     bytes.into_iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().join("-")

@@ -98,7 +98,7 @@ fn wireless(controller: &mut Controller) -> Result<(), Gone> {
     controller.found(Info { rumble: true, player_light: true, connection: Connection::Wireless, ..info });
     let mut pad: Option<Pad> = None;
     loop {
-        match controller.attend(EVER, |report| Some(report.to_vec()))? {
+        match controller.attend(EVER, |report, _| Some(report.to_vec()))? {
             Heard::Said(report) => match (&report[..], &mut pad) {
                 ([0x08, state], there) => {
                     let is_there = state & 0x80 != 0;

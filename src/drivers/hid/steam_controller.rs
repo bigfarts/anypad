@@ -112,7 +112,7 @@ fn deck(controller: &mut Controller) -> Result<(), Gone> {
     controller.holds(Pad::default());
     let mut due = controller.now() + REMINDED;
     loop {
-        if let Heard::Said(pad) = controller.attend(due.saturating_duration_since(controller.now()), deck_held)? {
+        if let Heard::Said(pad) = controller.attend(due.saturating_duration_since(controller.now()), |report, _| deck_held(report))? {
             controller.holds(pad);
         }
         if controller.now() >= due {
@@ -156,7 +156,7 @@ fn second(controller: &mut Controller) -> Result<(), Gone> {
             due = controller.now() + REMINDED;
         }
         let wait = if here { due.saturating_duration_since(controller.now()) } else { EVER };
-        let said = controller.attend(wait, |report| match *report {
+        let said = controller.attend(wait, |report, _| match *report {
             [0x42 | 0x45 | 0x47, ..] => second_held(report).map(Said::Holds),
             [0x46 | 0x79, 1, ..] => Some(Said::Here(false)),
             [0x46 | 0x79, 2, ..] => Some(Said::Here(true)),
@@ -278,7 +278,7 @@ fn read_first(controller: &mut Controller, mut here: bool) -> Result<(), Gone> {
     let (mut pieces, mut state) = (Pieces::default(), State::default());
     loop {
         let bluetooth = controller.listed.bluetooth;
-        let said = controller.attend(EVER, |report| if bluetooth { pieces.add(report) } else { Some(report.to_vec()) })?;
+        let said = controller.attend(EVER, |report, _| if bluetooth { pieces.add(report) } else { Some(report.to_vec()) })?;
         let Heard::Said(packet) = said else { continue };
         let now = match &packet[..] {
             [0x01, 0x00, 0x03, length, event, ..] if *length > 0 => *event != 1,

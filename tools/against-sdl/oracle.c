@@ -7,11 +7,11 @@
  * What the controller says: f<hex> is a feature report, r<hex> an input report it has sent before it is opened, and
  * a<hex>=<hex> an input report it answers an output report with that starts with the first, in which dots are any
  * digits. c<hex>=<hex> is the same for the commands it takes on its second USB interface, and d<hex> is its report
- * descriptor. Then each line of input is r<hex>, an input report a quarter of a second after the last line, w<milliseconds>,
+ * descriptor. Then each line of input is r<hex>, an input report 150 ms after the last line, w<milliseconds>,
  * a wait, or something that is asked of the gamepad: p<number>, the player whose it is from now on, m<low> <high> <milliseconds> and t<left> <right>
  * <milliseconds>, its rumble and its triggers', c<red> <green> <blue>, its light, s<0 or 1>, its sensors, and e<hex>, a
  * report of its own kind. Each is answered with the gamepad's state (see state.h). i is answered with what the gamepad
- * is, n with how many milliseconds have passed, and l with what it has been sent since the last one and hasn't answered: w<hex> is a report and f<hex> a feature
+ * is, n with how many milliseconds have passed and which gamepad it is, by a number, and l with what it has been sent since the last one and hasn't answered: w<hex> is a report and f<hex> a feature
  * report.
  */
 #include "SDL_internal.h"
@@ -231,9 +231,11 @@ static wchar_t *wide(const char *text)
 
 static SDL_Gamepad *pad;
 
+/* Which gamepad there is now. */
+static SDL_JoystickID id;
+
 static void update(void)
 {
-    static SDL_JoystickID id;
     int count = 0;
     SDL_JoystickID *ids;
 
@@ -316,7 +318,7 @@ int main(int argc, char **argv)
             continue;
         }
         if (line[0] == 'n') {
-            printf("%llu\n", (unsigned long long)SDL_NS_TO_MS(now));
+            printf("%llu %u\n", (unsigned long long)SDL_NS_TO_MS(now), (unsigned)id);
             fflush(stdout);
             continue;
         }
@@ -340,7 +342,7 @@ int main(int argc, char **argv)
             SDL_SendGamepadEffect(pad, effect.data, effect.length);
         } else if (line[0] == 'r') {
             /* (Long enough after the last that no button is held back, and too short to seem gone.) */
-            pass(250);
+            pass(150);
             push(read_hex(line + 1));
         } else {
             pass(atoi(line + 1));

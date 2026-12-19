@@ -120,16 +120,21 @@ fn around<const AT: usize>(dice: &mut Dice, length: usize, start: &[u8]) -> Vec<
 }
 
 fn playstation() -> Vec<Case> {
-    let says = |mark, kind, parts| {
+    // What another maker's has: what kind it is, the parts of that kind, and all that it can do.
+    let says = |mark, kind, parts, can, player_lights| {
         let mut answer = vec![0; 48];
-        // (The 0x40 is a touchpad, which SDL has no button for otherwise.)
-        (answer[0], answer[2], answer[4], answer[5], answer[24]) = (3, mark, 0x40, kind, parts);
+        (answer[0], answer[2], answer[4], answer[5], answer[20], answer[24]) = (3, mark, can, kind, player_lights, parts);
         answer
     };
-    // With these lights too.
-    let shows = |mark, light: u8, player_lights| {
-        let mut answer: Vec<u8> = says(mark, 0, 0);
-        (answer[4], answer[20]) = (0x40 | light, player_lights);
+    // What its sensors said at the factory.
+    let calibrated = |number, by_way: bool| {
+        let turned: [i16; 6] = if by_way { [8900, 9100, 8700, -8800, -9000, -8900] } else { [8900, -8800, 9100, -9000, 8700, -8900] };
+        let numbers = [&[12, -7, 30][..], &turned, &[540, 540, 8200, -8100, 8300, -8150, 7900, -8250]].concat();
+        [vec![number], numbers.into_iter().flat_map(i16::to_le_bytes).collect(), vec![0; 2]].concat()
+    };
+    let firmware = |version: u16| {
+        let mut answer = vec![0x20; 64];
+        answer[44..46].copy_from_slice(&version.to_le_bytes());
         answer
     };
     let dualshock: Report = |dice| around::<5>(dice, 64, &[1]);
@@ -151,25 +156,53 @@ fn playstation() -> Vec<Case> {
         report[40] %= 8;
         report
     };
+    let serial = |mut case: Case| {
+        case.info.serial = "0a1b2c3d4e5f".into();
+        case
+    };
+    let mut scaled = says(0x27, 0, 0, 0x4e, 0);
+    scaled[10..18].copy_from_slice(&[2, 0, 33, 0, 3, 0, 0, 0x40]);
+    // (SDL says these have buttons that they never press, and another's dongle is wired.)
+    const FEWER: &[(usize, &str, &str)] = &[(12, "107fff", "7fff"), (12, "10ffff", "7fff")];
+    // (Its tilt is a second accelerometer, which isn't told apart.)
+    const TILTS: &[(usize, &str, &str)] = &[(11, "1:250.0 2:250.0 1:250.0 ", "1:250.0 2:250.0 ")];
+    const DONGLE: &[(usize, &str, &str)] = &[(8, "1", "2")];
+    // (It has a light that it hangs from.)
+    const VICTRIX: &[(usize, &str, &str)] = &[(9, "00010", "00000")];
+    const DS4: UsbId = (VENDOR_SONY, 0x09cc);
+    const DS5: UsbId = (VENDOR_SONY, 0x0ce6);
+    const ALL: u8 = 0x4e;
     vec![
-        Case::new("DualShock 4, USB", (VENDOR_SONY, 0x09cc), false, dualshock),
-        Case::new("DualShock 4, Bluetooth", (VENDOR_SONY, 0x09cc), true, |dice| signed(dice, 78, &[0x11, 0xc0])),
-        Case::new("DualShock 4, Bluetooth, short", (VENDOR_SONY, 0x09cc), true, |dice| anyhow(dice, 10, &[1])),
-        Case::new("DualShock 4's dongle", (VENDOR_SONY, PRODUCT_SONY_DS4_DONGLE), false, dualshock).has(&[0x12, 1, 2, 3, 4, 5, 6]),
-        Case::new("DualShock 4's dongle, empty", (VENDOR_SONY, PRODUCT_SONY_DS4_DONGLE), false, dualshock),
-        Case::new("Nacon's PS4 dongle", (VENDOR_NACON_ALT, PRODUCT_NACON_REVOLUTION_5_PRO_PS4_WIRELESS), false, nacons).has(&says(0x27, 0, 0)),
-        Case::new("PS4 guitar", (VENDOR_CRKD, 0xfff0), false, ps4_guitar).has(&says(0x27, 1, 7)),
-        Case::new("PS4 pad with a light", (VENDOR_HORI, 0xfff0), false, dualshock).has(&shows(0x27, 4, 0)),
-        Case::new("PDP's Victrix, PS4", (VENDOR_PDP, PRODUCT_VICTRIX_FS_PRO_V2), false, dualshock).has(&shows(0x27, 4, 0)),
-        Case::new("DualSense, USB", (VENDOR_SONY, 0x0ce6), false, dualsense),
-        Case::new("DualSense, Bluetooth", (VENDOR_SONY, 0x0ce6), true, |dice| signed(dice, 78, &[0x31])),
-        Case::new("DualSense, Bluetooth, short", (VENDOR_SONY, 0x0ce6), true, |dice| anyhow(dice, 10, &[1])),
-        Case::new("DualSense Edge", (VENDOR_SONY, PRODUCT_SONY_DS5_EDGE), false, dualsense),
+        Case::new("DualShock 4, USB", DS4, false, dualshock).has(&calibrated(2, false)).has(&[0x12, 1, 2, 3, 4, 5, 6]),
+        Case::new("DualShock 4, not calibrated", DS4, false, dualshock),
+        serial(Case::new("DualShock 4, Bluetooth", DS4, true, |dice| signed(dice, 78, &[0x11, 0xc0]))).has(&calibrated(2, false)).has(&calibrated(5, true)),
+        Case::new("DualShock 4, Bluetooth, short", DS4, true, |dice| anyhow(dice, 10, &[1])),
+        Case::new("DualShock 4's dongle", (VENDOR_SONY, PRODUCT_SONY_DS4_DONGLE), false, dualshock)
+            .has(&[0x12, 1, 2, 3, 4, 5, 6])
+            .has(&calibrated(2, true))
+            .knows(DONGLE),
+        Case::new("DualShock 4's dongle, empty", (VENDOR_SONY, PRODUCT_SONY_DS4_DONGLE), false, dualshock).knows(DONGLE),
+        Case::new("Strike Pad", (VENDOR_SONY, PRODUCT_SONY_DS4_STRIKEPAD), false, dualshock),
+        Case::new("Nacon's PS4 dongle", (VENDOR_NACON_ALT, PRODUCT_NACON_REVOLUTION_5_PRO_PS4_WIRELESS), false, nacons)
+            .has(&says(0x27, 0, 0, ALL, 0))
+            .knows(DONGLE),
+        Case::new("Razer's Raiju", (VENDOR_RAZER, 0x1000), false, dualshock),
+        Case::new("PS4 guitar", (VENDOR_CRKD, 0xfff0), false, ps4_guitar).has(&says(0x27, 1, 7, 0x42, 0)).knows(TILTS),
+        Case::new("PS4 pad", (VENDOR_HORI, 0xfff0), false, dualshock).has(&scaled),
+        Case::new("PS4 pad with a light", (VENDOR_HORI, 0xfff0), false, dualshock).has(&says(0x27, 0, 0, 4, 0)).knows(FEWER),
+        Case::new("PDP's Victrix, PS4", (VENDOR_PDP, PRODUCT_VICTRIX_FS_PRO_V2), false, dualshock).has(&says(0x27, 0, 0, 0x44, 0)).knows(VICTRIX),
+        Case::new("DualSense, USB", DS5, false, dualsense).has(&calibrated(5, false)).has(&[9, 1, 2, 3, 4, 5, 6]).has(&firmware(0x0630)),
+        Case::new("DualSense, first firmware", DS5, false, dualsense).has(&firmware(0x0200)),
+        serial(Case::new("DualSense, Bluetooth", DS5, true, |dice| signed(dice, 78, &[0x31]))).has(&calibrated(5, false)),
+        Case::new("DualSense, Bluetooth, short", DS5, true, |dice| around::<5>(dice, 10, &[1])),
+        Case::new("DualSense Edge", (VENDOR_SONY, PRODUCT_SONY_DS5_EDGE), false, dualsense).has(&firmware(0x0200)),
         Case::new("Razer's PS5 dongle", (VENDOR_RAZER, PRODUCT_RAZER_WOLVERINE_V2_PRO_PS5_WIRELESS), false, dualsense),
-        Case::new("PS5 guitar", (VENDOR_CRKD, 0xfff0), false, ps5_guitar).has(&says(0x28, 1, 7)),
-        Case::new("PS5 pad", (VENDOR_HORI, 0xfff0), false, dualsense).has(&says(0x28, 0, 0)),
-        Case::new("PS5 pad with a light", (VENDOR_HORI, 0xfff0), false, dualsense).has(&shows(0x28, 4, 0)),
-        Case::new("PS5 pad with five", (VENDOR_HORI, 0xfff0), false, dualsense).has(&shows(0x28, 0, 0x80)),
+        Case::new("Razer's Kitsune", (VENDOR_RAZER, PRODUCT_RAZER_KITSUNE), false, dualsense),
+        Case::new("Nacon's for PS5", (VENDOR_NACON_ALT, PRODUCT_NACON_REVOLUTION_5_PRO_PS5_WIRED), false, dualsense).has(&says(0x28, 0, 0, 0x42, 0)),
+        Case::new("PS5 guitar", (VENDOR_CRKD, 0xfff0), false, ps5_guitar).has(&says(0x28, 1, 7, 0x42, 0)).knows(TILTS),
+        Case::new("PS5 pad", (VENDOR_HORI, 0xfff0), false, dualsense).has(&says(0x28, 0, 0, ALL, 0x80)),
+        Case::new("PS5 pad with a light", (VENDOR_HORI, 0xfff0), false, dualsense).has(&says(0x28, 0, 0, 4, 0)).knows(FEWER),
+        Case::new("PS5 pad with five", (VENDOR_HORI, 0xfff0), false, dualsense).has(&says(0x28, 0, 0, 0x40, 0x80)),
     ]
 }
 
@@ -757,10 +790,12 @@ fn compare(program: &str, case: Case) -> (String, bool) {
     let (mut states, mut sents, mut abouts, mut felts) = (0, 0, 0, 0);
     // How many steps SDL has had its gamepad for, and where each axis started if it has hardly moved since.
     let (mut age, mut start) = (0, [Some(0); 6]);
-    // How far SDL's clock for the sensors is from ours, since they were asked for.
-    let mut clocks = None;
+    // How many reports SDL has left out since then, and what ours held before.
+    let (mut left_out, mut held_before) = (0, None);
+    // How far SDL's clock for each that its sensors feel at once is from ours, since they were asked for.
+    let mut clocks = BTreeMap::new();
     let mut sent = Sent::default();
-    let (mut player, mut passed) = (None, None);
+    let (mut player, mut passed, mut which) = (None, None, String::new());
     for round in 0..=2000 {
         let mut step = String::new();
         let mut sdl = None;
@@ -770,7 +805,7 @@ fn compare(program: &str, case: Case) -> (String, bool) {
         } else if age > 12 && dice.roll() % 4 == 0 {
             let (line, ask) = asks(&mut dice, &mut player);
             if let Ask::Sensors(_) = ask {
-                clocks = None;
+                clocks.clear();
             }
             step = format!("{}, ", line.trim_start());
             let _ = oracle.ask(&line);
@@ -787,19 +822,25 @@ fn compare(program: &str, case: Case) -> (String, bool) {
             step += &hex(says);
         }
         // As much time has to pass for ours as has for SDL, which may have waited for its controller.
-        let now: u64 = oracle.say("n").parse().unwrap();
+        let passed_by = oracle.say("n");
+        let (now, gamepad): (u64, _) = passed_by.split_once(' ').map(|(now, gamepad)| (now.parse().unwrap(), gamepad.to_string())).unwrap();
         bench.wait(Duration::from_millis(now - passed.replace(now).unwrap_or(now)));
         if let Some(says) = &says {
             bench.says(says);
         }
         let (sdl, ours) = (sdl.flatten(), holds(&mut bench, upright));
 
-        let was = age;
-        age = if sdl.is_some() { age + 1 } else { 0 };
+        // (It may have gone and come back at once.)
+        let is_new = gamepad != std::mem::replace(&mut which, gamepad.clone());
+        let was = if is_new { 0 } else { age };
+        age = if sdl.is_some() { was + 1 } else { 0 };
+        let ours_held = ours.as_ref().map(|held| Held { felt: Vec::new(), ..held.clone() });
+        left_out = if age <= 1 { 1 } else { left_out + u32::from(ours_held != held_before) };
+        held_before = ours_held;
         let same = match (&sdl, &ours) {
             // SDL leaves out up to three reports once a controller has come. They are there for it all the same.
             // (At rest, an axis it turns around is at -1, and a trigger that isn't there is half pressed.)
-            (Some(held), Some(_)) if age <= 3 && held.buttons.is_empty() && held.axes.iter().all(|at| matches!(at, -1 | 0 | 16383)) => {
+            (Some(held), Some(_)) if left_out <= 3 && held.buttons.is_empty() && held.axes.iter().all(|at| matches!(at, -1 | 0 | 16383)) => {
                 start = [None; 6];
                 true
             }
@@ -816,9 +857,9 @@ fn compare(program: &str, case: Case) -> (String, bool) {
                 });
                 felts += held.felt.len();
                 let felt = held.felt.len() == our_held.felt.len()
-                    && held.felt.iter().zip(&our_held.felt).all(|(sdl, ours)| {
+                    && held.felt.iter().zip(&our_held.felt).enumerate().all(|(nth, (sdl, ours))| {
                         let [theirs, at] = [sdl.at, ours.at].map(|at| at.as_nanos() as i128);
-                        let apart = *clocks.get_or_insert(theirs - at);
+                        let apart = *clocks.entry(nth).or_insert(theirs - at);
                         sdl.sensor == ours.sensor && near(sdl.felt, ours.felt) && (theirs - at - apart).abs() <= 2000
                     });
                 held.buttons == our_held.buttons && axes && felt && held.same_besides(our_held)
@@ -836,7 +877,7 @@ fn compare(program: &str, case: Case) -> (String, bool) {
             if was == 0 && age == 1 {
                 player = Some(0);
                 bench.asks(Ask::Player(player));
-                clocks = None;
+                clocks.clear();
             }
             // (By now they have seen all there is to know of it.)
             if age == 4 {

@@ -125,8 +125,9 @@ impl<'a> Controller<'a> {
         Err(Gone)
     }
 
-    /// Wait for what there is to do next. The controller may say nothing for `quiet`, whatever is asked of it meanwhile.
-    pub fn attend<T>(&mut self, quiet: Duration, mut said: impl FnMut(&[u8]) -> Option<T>) -> Result<Heard<T>, Gone> {
+    /// Wait for what there is to do next: `said` is given each report and the time. The controller may say nothing for
+    /// `quiet`, whatever is asked of it meanwhile.
+    pub fn attend<T>(&mut self, quiet: Duration, mut said: impl FnMut(&[u8], Instant) -> Option<T>) -> Result<Heard<T>, Gone> {
         loop {
             let (now, wanted) = (self.device.now(), self.line.wanted());
             if let Some((which, ask)) = self.asked.next(self.line, now) {
@@ -149,7 +150,7 @@ impl<'a> Controller<'a> {
             }
             let next = [self.asked.due(), self.wakes].into_iter().flatten().fold(until, Instant::min);
             if let Some(report) = self.device.read(next.saturating_duration_since(now)).map_err(|_| Gone)?
-                && let Some(said) = said(&report)
+                && let Some(said) = said(&report, self.device.now())
             {
                 self.until = None;
                 return Ok(Heard::Said(said));

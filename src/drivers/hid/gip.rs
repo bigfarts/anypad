@@ -163,7 +163,7 @@ fn run(controller: &mut Controller) -> Result<(), Gone> {
     }
     loop {
         let wait = gip.next().map_or(EVER, |next| next.saturating_duration_since(gip.controller.now()));
-        match gip.controller.attend(wait, |packet| Some(packet.to_vec()))? {
+        match gip.controller.attend(wait, |packet, _| Some(packet.to_vec()))? {
             Heard::Said(packet) => drop(gip.hear(&packet)),
             Heard::Asked(_, ask) => gip.does(&ask),
             Heard::Time => gip.shake(),

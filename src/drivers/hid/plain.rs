@@ -21,6 +21,21 @@ pub(super) trait Plain {
 
     /// It is the time that was [`Controller::wakes`].
     fn wakes(&mut self, _: &mut Controller) {}
+
+    /// It said something, which has been passed on.
+    fn heard(&mut self, _: &mut Controller) {}
+
+    /// How long it may say nothing, and what to do then. It may be [away](Controller::away).
+    fn patience(&self) -> Duration {
+        EVER
+    }
+
+    fn silent(&mut self, _: &mut Controller) {}
+
+    /// Whether it is known to be there before it has said anything.
+    fn is_there(&self) -> bool {
+        true
+    }
 }
 
 /// Read one till it is gone, `first` being what it has said already.
@@ -30,17 +45,18 @@ pub(super) fn run(controller: &mut Controller, info: Info, first: Option<Vec<u8>
         plain.read(&first, Duration::ZERO, &mut said);
     }
     controller.found(info);
-    controller.says(&mut said);
+    if plain.is_there() {
+        controller.says(&mut said);
+    }
     loop {
-        match controller.attend(EVER, |report| Some(report.to_vec()))? {
-            Heard::Said(report) => {
-                if plain.read(&report, controller.now() - start, &mut said).is_some() {
-                    controller.says(&mut said);
-                }
+        match controller.attend(plain.patience(), |report, now| plain.read(report, now - start, &mut said))? {
+            Heard::Said(()) => {
+                controller.says(&mut said);
+                plain.heard(controller);
             }
             Heard::Asked(_, ask) => plain.does(controller, ask),
             Heard::Time => plain.wakes(controller),
-            Heard::Nothing => {}
+            Heard::Nothing => plain.silent(controller),
         }
     }
 }

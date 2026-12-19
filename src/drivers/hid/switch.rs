@@ -320,7 +320,7 @@ fn read(controller: &mut Controller, reports: &mut Reports, count: &mut u8) -> R
             (false, _) if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) => EVER,
             (false, _) => Duration::from_millis(100),
         };
-        match controller.attend(quiet, |report| Some(reports.held(report)))? {
+        match controller.attend(quiet, |report, _| Some(reports.held(report)))? {
             Heard::Said(Some(pad)) => controller.holds(pad),
             Heard::Asked(_, Ask::Player(Some(player))) if !input_only => {
                 Talk::to(controller, count).command(LIGHTS, &[lights(player)]);

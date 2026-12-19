@@ -195,7 +195,7 @@ fn second(controller: &mut Controller) -> Result<(), Gone> {
             due = controller.now() + TAKEN;
         }
         let wait = if here { ANSWERS.min(due - controller.now()) } else { EVER };
-        let report = match controller.attend(wait, |report| Some(report.to_vec()))? {
+        let report = match controller.attend(wait, |report, _| Some(report.to_vec()))? {
             Heard::Said(report) => report,
             Heard::Asked(_, Ask::Rumble(motors, _)) => {
                 let [low, high] = coarse(motors);

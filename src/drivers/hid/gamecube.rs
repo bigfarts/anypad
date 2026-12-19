@@ -52,7 +52,7 @@ fn nintendos(controller: &mut Controller) -> Result<(), Gone> {
     (0..CONTROLLERS as u8).for_each(|which| controller.found_in(which, controller.info(), None));
     let mut here = [None; CONTROLLERS];
     loop {
-        let said = controller.attend(EVER, |report| (report.first() == Some(&0x21)).then(|| bytes::<36>(report, 1)).flatten())?;
+        let said = controller.attend(EVER, |report, _| (report.first() == Some(&0x21)).then(|| bytes::<36>(report, 1)).flatten())?;
         let Heard::Said(places) = said else { continue };
         for ((which, ranges), place) in (0..).zip(&mut here).zip(places.as_chunks::<9>().0) {
             // (It is there on a wire or without one.)
@@ -87,7 +87,7 @@ fn evoretros(controller: &mut Controller) -> Result<(), Gone> {
     }
     let mut ranges = [Ranges::LEAST; CONTROLLERS];
     loop {
-        let said = controller.attend(EVER, |report| {
+        let said = controller.attend(EVER, |report, _| {
             let (which, place, turned) = match report.len() {
                 // Their firmware's version 7 has one controller, and
                 9 => (0, report, false),
