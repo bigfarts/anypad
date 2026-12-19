@@ -7,7 +7,7 @@
 # A browser's and Android's are made of SDL for macOS, and asked by:
 #   cargo test web::against_sdl -- --ignored --nocapture
 #   cargo test android::against_sdl -- --ignored --nocapture
-# Android's needs a JDK, and ANDROID_JAR to be the android.jar of its SDK.
+# Android's needs a JDK, Kotlin's compiler, and ANDROID_JAR to be the android.jar of its SDK.
 # Windows's is an .exe, and the two libraries it and the tests need are made beside it. (tools/in-wine.sh has the rest.)
 set -e
 system=$1 sdl=$2 built=$3 cc=$4 ar=$5 out=$6 here=$(cd "$(dirname "$0")" && pwd)
@@ -67,9 +67,11 @@ if [ $system = android ]; then
     (cd "$here/android/java" && javac -nowarn -cp "$work/classes" -d "$out.classes" $(find . -name '*.java'))
     cp "$work"/classes/org/libsdl/app/SDL*ontrollerManager*.class "$work"/classes/org/libsdl/app/SDLJoy*.class "$work"/classes/org/libsdl/app/SDLHaptic*.class \
         "$work"/classes/org/libsdl/app/SDLSensor*.class "$out.classes/org/libsdl/app/"
+    # (And this library's own, to do with them what it does.)
+    kotlinc "$here/../../android/anypad/Gamepads.kt" -cp "$ANDROID_JAR" -include-runtime -d "$out.jar"
     java=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/ *java.home = //p')
     program="-I $java/include -I $java/include/darwin $program" libraries="$libraries -undefined dynamic_lookup"
-    printf '#!/bin/sh\nexec java --enable-native-access=ALL-UNNAMED -cp "%s.classes" org.libsdl.app.Oracle "%s.dylib"\n' "$out" "$out" > "$out"
+    printf '#!/bin/sh\nexec java --enable-native-access=ALL-UNNAMED -cp "%s.classes:%s.jar" org.libsdl.app.Oracle "%s.dylib"\n' "$out" "$out" "$out" > "$out"
     chmod +x "$out"
     out=$out.dylib
 fi

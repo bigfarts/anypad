@@ -13,5 +13,13 @@ public class SensorManager {
         Log.did("sensor " + sensor.type + " on");
         return true;
     }
+    /** One of them felt something. */
+    public void feel(int type, long at, float[] values) {
+        SensorEvent event = new SensorEvent();
+        event.sensor = new Sensor(type);
+        event.timestamp = at;
+        event.values = values;
+        listener.onSensorChanged(event);
+    }
     public void unregisterListener(SensorEventListener listener, Sensor sensor) { Log.did("sensor " + sensor.type + " off"); }
 }

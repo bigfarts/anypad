@@ -3,7 +3,8 @@
 //!
 //! Android has no way to ask a gamepad what it holds: that comes as the activity's key and motion events, on Java's main
 //! thread. The activity gives each to `Gamepads.take`, which hands it on through the native methods below. Those have
-//! [`reading`] make of it what it is for a gamepad, and a game's poll takes what has changed. Which gamepads are attached
+//! [`reading`] make of it what it is for a gamepad, and a game's poll takes what has changed. What is asked of a gamepad's
+//! motors, lights and sensors goes through `Gamepads` the other way. Which gamepads are attached
 //! is in the system's list of input devices, which is asked for through JNI (with ndk-context's VM, which android-activity
 //! sets).
 
@@ -14,11 +15,13 @@ mod mappings;
 mod reading;
 
 use super::Backend;
-use crate::gamepad::{Ask, Gamepad, Info};
+use crate::gamepad::{Ask, Gamepad, Info, Sensed};
 use crate::pads::{Pad, Pads};
+use crate::rumbles::Rumbles;
 use crate::{Error, Event, Id};
-use jni::objects::{JBooleanArray, JClass, JFloatArray, JIntArray, JObject, JString, JValue};
-use jni::sys::{jboolean, jint};
+use jni::objects::{JBooleanArray, JClass, JClassLoader, JFloatArray, JIntArray, JObject, JString, JValue};
+use jni::refs::LoaderContext;
+use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{Env, EnvUnowned, jni_sig, jni_str};
 use reading::{Device, KEYS, Range, Reading};
 use std::collections::HashMap;
@@ -41,6 +44,7 @@ struct Attached {
 enum News {
     Came(Info),
     Holds(Pad),
+    Sensed(Sensed),
     Went,
 }
 
@@ -51,8 +55,13 @@ fn attached() -> MutexGuard<'static, Option<Attached>> {
     ATTACHED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// How much there is at most to be told before what the sensors feel is left out. (A game may not ask for long.)
+const MOST: usize = 4096;
+
 pub struct Gamepads {
     pads: Pads<i32>,
+    rumbles: Rumbles<i32>,
+    start: Instant,
     /// When the device list was last looked at.
     listed: Option<Instant>,
 }
@@ -60,7 +69,7 @@ pub struct Gamepads {
 /// Start reading gamepads.
 pub fn open() -> Result<Gamepads, Error> {
     *attached() = Some(Attached::default());
-    Ok(Gamepads { pads: Pads::default(), listed: None })
+    Ok(Gamepads { pads: Pads::default(), rumbles: Rumbles::default(), start: Instant::now(), listed: None })
 }
 
 impl Backend for Gamepads {
@@ -76,8 +85,16 @@ impl Backend for Gamepads {
             match news {
                 News::Came(info) => drop(self.pads.connect(&id, info)),
                 News::Holds(pad) => self.pads.update(&id, pad),
-                News::Went => self.pads.disconnect(&id),
+                News::Sensed(sensed) => self.pads.sense(&id, sensed),
+                News::Went => {
+                    self.pads.disconnect(&id);
+                    self.rumbles.forget(&id);
+                    close(id);
+                }
             }
+        }
+        while let Some((id, ask)) = self.rumbles.next(self.start.elapsed()) {
+            does(id, &ask);
         }
         self.pads.take()
     }
@@ -89,12 +106,22 @@ impl Backend for Gamepads {
     fn ask(&mut self, pad: Id, what: Ask) {
         if let Ask::Player(player) = what {
             self.pads.set_player(pad, player);
+        } else if let Some(id) = self.pads.key(pad).copied()
+            && let Some(ask) = self.rumbles.ask(id, what, self.start.elapsed())
+        {
+            does(id, &ask);
         }
     }
 }
 
 impl Drop for Gamepads {
     fn drop(&mut self) {
+        while let Some((id, ask)) = self.rumbles.stop_one() {
+            does(id, &ask);
+        }
+        for id in self.pads.keys() {
+            close(*id);
+        }
         *attached() = None;
     }
 }
@@ -143,6 +170,58 @@ fn list() -> jni::errors::Result<()> {
         }
         all.into_iter().try_for_each(|id| meet(env, id))
     })
+}
+
+/// Have a gamepad do what is asked of it.
+fn does(id: i32, ask: &Ask) {
+    match *ask {
+        Ask::Rumble(strengths, _) => {
+            let strengths = attached().as_ref().and_then(|attached| Some(attached.devices.get(&id)?.as_ref()?.strengths(strengths)));
+            let Some(strengths) = strengths else { return };
+            tell(|env, class| {
+                let each = JIntArray::new(env, strengths.len())?;
+                each.set_region(env, 0, &strengths)?;
+                env.call_static_method(class, jni_str!("shake"), jni_sig!("(I[I)V"), &[JValue::Int(id), JValue::Object(&each)]).map(drop)
+            });
+        }
+        Ask::Light([red, green, blue]) => {
+            let color = JValue::Int(i32::from_be_bytes([0xff, red, green, blue]));
+            tell(|env, class| env.call_static_method(class, jni_str!("light"), jni_sig!("(II)V"), &[JValue::Int(id), color]).map(drop));
+        }
+        Ask::Sensors(on) => {
+            tell(|env, class| env.call_static_method(class, jni_str!("feel"), jni_sig!("(IZ)V"), &[JValue::Int(id), JValue::Bool(on)]).map(drop));
+        }
+        _ => {}
+    }
+}
+
+/// A gamepad's lights and sensors are the system's again.
+fn close(id: i32) {
+    tell(|env, class| env.call_static_method(class, jni_str!("close"), jni_sig!("(I)V"), &[JValue::Int(id)]).map(drop));
+}
+
+/// Do something with the app's `Gamepads`.
+fn tell(what: impl FnOnce(&mut Env, &JClass) -> jni::errors::Result<()>) {
+    // SAFETY: the process's VM, which android-activity hands ndk-context as the app starts.
+    let vm = unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) };
+    let done = vm.attach_current_thread(|env| {
+        env.with_local_frame(16, |env| {
+            let class = gamepads(env)?;
+            what(env, &class)
+        })
+    });
+    if let Err(why) = done {
+        log::debug!("gamepad: asking something of one: {why}");
+    }
+}
+
+/// The app's `Gamepads`. (Only the app's own class loader knows it.)
+fn gamepads<'local>(env: &mut Env<'local>) -> jni::errors::Result<JClass<'local>> {
+    // SAFETY: the app's context, which android-activity hands ndk-context with the VM, and which is there till the end.
+    let context = unsafe { JObject::from_raw(env, ndk_context::android_context().context().cast()) };
+    let loader = env.call_method(&context, jni_str!("getClassLoader"), jni_sig!("()Ljava/lang/ClassLoader;"), &[])?.l()?;
+    let loader = env.cast_local::<JClassLoader>(loader)?;
+    LoaderContext::Loader(&loader).load_class(env, jni_str!("anypad.Gamepads"), true)
 }
 
 /// Find out what a device is, if it isn't known yet.
@@ -198,6 +277,11 @@ fn device(env: &mut Env, id: i32) -> jni::errors::Result<Option<Device>> {
             })
         })?);
     }
+    let class = gamepads(env)?;
+    let besides = env.call_static_method(&class, jni_str!("has"), jni_sig!("(I)[I"), &[JValue::Int(id)])?.l()?;
+    let mut counts = [0; 4];
+    env.cast_local::<JIntArray>(besides)?.get_region(env, 0, &mut counts)?;
+    let [motors, light, feels @ ..] = counts;
     Ok(Some(Device {
         name: text(env, name)?,
         descriptor: text(env, descriptor)?,
@@ -206,6 +290,9 @@ fn device(env: &mut Env, id: i32) -> jni::errors::Result<Option<Device>> {
         is_keyboard: env.call_method(&device, jni_str!("getKeyboardType"), jni_sig!("()I"), &[])?.i()? == ALPHABETIC,
         has: all.to_vec(),
         ranges,
+        motors: motors as usize,
+        light: light != 0,
+        sensors: [1, 4].into_iter().zip(feels).filter(|(_, feels)| *feels != 0).filter_map(|(sensor, _)| reading::sensor(sensor)).collect(),
     }))
 }
 
@@ -241,4 +328,15 @@ extern "system" fn Java_anypad_Gamepads_motion<'local>(mut env: EnvUnowned<'loca
         reading.motion(|axis| at.get(axis as usize).copied().unwrap_or(0.0));
         Ok(())
     })
+}
+
+/// `Gamepads.sensed`: what one of a device's sensors felt, by its type, and when in nanoseconds.
+#[unsafe(no_mangle)]
+extern "system" fn Java_anypad_Gamepads_sensed<'local>(_env: EnvUnowned<'local>, _class: JClass<'local>, device: jint, kind: jint, at: jlong, x: jfloat, y: jfloat, z: jfloat) {
+    if let Some(attached) = &mut *attached()
+        && let Some(sensor) = reading::sensor(kind)
+        && attached.news.len() < MOST
+    {
+        attached.news.push((device, News::Sensed(Sensed { sensor, felt: [x, y, z], at: Duration::from_nanos(at as u64) })));
+    }
 }

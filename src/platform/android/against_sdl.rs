@@ -3,11 +3,13 @@
 //! `tools/against-sdl/android` in Android's place.)
 
 use super::mappings::{ANDROID, ANDROID_TO_28};
-use super::reading::{Device, KEYS, Range, Reading, number};
+use super::reading::{Device, KEYS, Range, Reading, number, sensor};
 use crate::devices::ids::*;
 use crate::devices::lists;
 use crate::mapping::Mapping;
-use crate::oracle::{self, Dice, Differ, Oracle, needs, state};
+use crate::gamepad::Sensed;
+use crate::oracle::{Dice, Differ, Oracle, in_words, near, needs, state};
+use std::time::Duration;
 
 const JOYSTICK: i32 = 0x0100_0010;
 
@@ -76,12 +78,20 @@ fn at_random(dice: &mut Dice) -> Device {
     }
 }
 
+/// What a device has of motors, a light and sensors, which the version may be too old for. (SDL takes one with an
+/// accelerometer for one with a gyroscope too, and one without for one without, so these have both or neither.)
+fn with_more(device: &Device, dice: &mut Dice) -> Device {
+    let sensors = if dice.below(2) == 0 { vec![] } else { [1, 4].into_iter().filter_map(sensor).collect() };
+    Device { motors: dice.below(4), light: dice.below(2) == 0, sensors, ..device.clone() }
+}
+
 fn line(device: &Device, version: i32) -> String {
     let Device { name, descriptor, id, sources, has, ranges, .. } = device;
     let join = |all: Vec<String>| all.join(" ");
     let keys = join(KEYS.iter().zip(has).filter(|(_, has)| **has).map(|((key, _), _)| key.to_string()).collect());
     let ranges = join(ranges.iter().map(|range| format!("{}:{}:{}:{}", range.axis, range.source, range.least, range.least + range.length)).collect());
-    format!("pad\t{version}\t{name}\t{descriptor}\t{}\t{}\t{sources}\t{keys}\t{ranges}\t0\t-", id.0, id.1)
+    let more = [if device.light { "l" } else { "-" }, if device.sensors.is_empty() { "" } else { "ag" }].concat();
+    format!("pad\t{version}\t{name}\t{descriptor}\t{}\t{}\t{sources}\t{keys}\t{ranges}\t{}\t{more}", id.0, id.1, device.motors)
 }
 
 #[test]
@@ -92,11 +102,18 @@ fn gamepads() {
     let others: Vec<_> = (0..3000).map(|_| at_random(&mut dice)).collect();
     for (what, devices) in [("of a mapping", known), ("at random", others)] {
         let mut differ = Differ::new(what);
+        let mut asks = 0;
         for device in &devices {
             differ.devices += 1;
-            let version = dice.one(&[28, 30, 35]);
+            let version = dice.one(&[28, 30, 31, 35]);
             assert!(oracle.ask("gone").is_none());
-            let there = oracle.ask(&line(device, version));
+            let mut device = with_more(device, &mut dice);
+            let there = oracle.ask(&line(&device, version));
+            // (What it has besides is what the app's part says, as it is on a phone.)
+            let has = numbers(&oracle.say("ours\thas"));
+            (device.motors, device.light) = (has[0] as usize, has[1] != 0);
+            device.sensors = [1, 4].into_iter().zip(&has[2..]).filter(|(_, has)| **has != 0).filter_map(|(kind, _)| sensor(kind)).collect();
+            let device = &device;
             let reading = Reading::of(device, version, &[]);
             let ours = reading.as_ref().map(|(reading, _)| state(&reading.pad()));
             if !differ.same(|| format!("{device:?} on {version}"), there, ours) {
@@ -104,7 +121,12 @@ fn gamepads() {
             }
             let Some((mut reading, info)) = reading else { continue };
             differ.there += 1;
-            assert_eq!(oracle.about(), oracle::About::of(&info), "{device:?}");
+            // (SDL takes the buttons in its id for its version.)
+            let says = oracle.say("i");
+            let mut says: Vec<&str> = says.split('\t').collect();
+            says[4] = "0";
+            assert_eq!(says.join("\t"), in_words(&info), "{device:?}");
+            asks += same_asks(&mut oracle, &reading, device, &mut dice);
             for step in 0..30 {
                 let (what, sdl) = if dice.below(2) == 0 {
                     // (One of its keys, one of the left Joy-Con's d-pad, or one that is no gamepad's.)
@@ -136,5 +158,62 @@ fn gamepads() {
             }
         }
         differ.done();
+        println!("  and {asks} things asked of them");
     }
+}
+
+fn numbers(list: &str) -> Vec<i32> {
+    list.trim_matches(['[', ']']).split(", ").map(|number| number.parse().unwrap()).collect()
+}
+
+/// Ask the same of SDL's and of this, and of the part that is in the app, which does to the device what it is to.
+fn same_asks(oracle: &mut Oracle, reading: &Reading, device: &Device, dice: &mut Dice) -> u32 {
+    let (mut asks, mut shakes, mut feels) = (0, [0; 2], false);
+    oracle.say("did");
+    for _ in 0..6 {
+        match dice.below(4) {
+            0 | 1 => {
+                let strengths = [0; 2].map(|_: u16| dice.one(&[0, 1, 100, 200, 0x3fff, 0x8000, 0xffff]));
+                oracle.ask(&format!("ask\tm {} {} 60000", strengths[0], strengths[1]));
+                // (It says nothing of one that shakes like that already.)
+                if std::mem::replace(&mut shakes, strengths) == strengths || device.motors == 0 {
+                    assert_eq!(oracle.say("did"), "");
+                    continue;
+                }
+                let each = reading.strengths(strengths).iter().fold(String::new(), |each, strength| format!("{each}\t{strength}"));
+                assert_eq!(oracle.say("did"), oracle.say(&format!("ours\tshake{each}")), "{strengths:?}");
+            }
+            2 if device.light => {
+                let [red, green, blue] = [0; 3].map(|_: u8| dice.roll() as u8);
+                oracle.ask(&format!("ask\tc {red} {green} {blue}"));
+                let color = i32::from_be_bytes([0xff, red, green, blue]);
+                assert_eq!(oracle.say("did"), oracle.say(&format!("ours\tlight\t{color}")));
+            }
+            3 if !device.sensors.is_empty() => {
+                feels = !feels;
+                let on = u8::from(feels);
+                oracle.ask(&format!("ask\ts {on}"));
+                let sdl = oracle.say("did");
+                // (SDL turns both on for either. What listens last is this one's, so what is felt is asked of SDL's first.)
+                let felt = [1, 4].map(|kind| (kind, dice.below(1 << 40), [0; 3].map(|_: i32| dice.below(4000) as i32 - 2000)));
+                let line = |(kind, at, [x, y, z]): (i32, usize, [i32; 3])| format!("feel\t{kind}\t{at}\t{x}\t{y}\t{z}");
+                let said = if feels { felt.map(|felt| oracle.ask(&line(felt)).unwrap().felt) } else { Default::default() };
+                let ours = oracle.say(&format!("ours\tfeel\t{on}"));
+                assert!(ours.split(", ").all(|did| sdl.contains(did)) && !ours.is_empty(), "{sdl} is not {ours}");
+                for (said, (kind, at, felt)) in said.iter().zip(felt).filter(|_| feels) {
+                    oracle.ask(&line((kind, at, felt)));
+                    let [x, y, z] = felt;
+                    assert_eq!(oracle.say("did"), format!("felt 7 {kind} {at} {x} {y} {z}"));
+                    let ours = Sensed { sensor: sensor(kind).unwrap(), felt: felt.map(|felt| felt as f32), at: Duration::from_nanos(at as u64) };
+                    let [sdl] = said[..] else { panic!("{said:?}") };
+                    assert!(sdl.sensor == ours.sensor && sdl.at == ours.at && near(sdl.felt, ours.felt), "{sdl:?} is not {ours:?}");
+                }
+            }
+            _ => continue,
+        }
+        asks += 1;
+    }
+    let left = oracle.say("ours\tclose");
+    assert!(!feels || left.contains("sensor 1 off, sensor 4 off"), "{left}");
+    asks
 }

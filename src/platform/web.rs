@@ -86,6 +86,17 @@ impl Backend for Gamepads {
     }
 }
 
+/// They shake no more.
+impl Drop for Gamepads {
+    fn drop(&mut self) {
+        if let Some(Ok(list)) = navigator().map(|n| n.get_gamepads()) {
+            while let Some((index, ask)) = self.rumbles.stop_one() {
+                shake(&there(&list), &mut self.readings, index, &ask);
+            }
+        }
+    }
+}
+
 /// The gamepads of the browser's list. (A slot whose pad is gone is null.)
 fn there(list: &js_sys::Array) -> Vec<web_sys::Gamepad> {
     list.iter().filter_map(|pad| pad.dyn_into().ok()).filter(web_sys::Gamepad::connected).collect()

@@ -156,6 +156,12 @@ impl<K: Eq + Clone> Pads<K> {
         self.known.iter().map(|(_, known)| known)
     }
 
+    /// The keys there are.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
+        self.known.iter().map(|(key, _)| key)
+    }
+
     /// The key of the one with an id.
     pub fn key(&self, id: Id) -> Option<&K> {
         self.known.iter().find(|(_, known)| known.id == id).map(|(key, _)| key)
@@ -193,8 +199,8 @@ impl<K: Eq + Clone> Pads<K> {
         self.known.iter_mut().filter(|(known, _)| known == key).for_each(|(_, known)| known.info = info.clone());
     }
 
-    /// What one of a gamepad's sensors felt.
-    #[cfg_attr(not(any(desktop, target_vendor = "apple")), allow(dead_code))]
+    /// What one of a gamepad's sensors felt. (A browser has none.)
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub fn sense(&mut self, key: &K, sensed: Sensed) {
         if let Some((_, known)) = self.known.iter().find(|(known, _)| known == key) {
             self.queue.push(Event { pad: known.id, kind: EventKind::Sensed(sensed) });

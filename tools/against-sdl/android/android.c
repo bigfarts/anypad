@@ -78,3 +78,19 @@ FROM_JAVA(void, Oracle_sdk)(JNIEnv *env, jclass class, jint is)
 }
 FROM_JAVA(void, Oracle_answer)(JNIEnv *env, jclass class) { answer(); }
 FROM_JAVA(void, Oracle_about)(JNIEnv *env, jclass class) { about(); }
+FROM_JAVA(void, Oracle_print)(JNIEnv *env, jclass class) { print_about(pad); }
+FROM_JAVA(void, Oracle_ask)(JNIEnv *env, jclass class, jstring what)
+{
+    const char *text = (*env)->GetStringUTFChars(env, what, NULL);
+    ask(pad, text);
+    (*env)->ReleaseStringUTFChars(env, what, text);
+}
+
+/* What anypad's says one of the sensors felt, which is something it has done. */
+JNIEXPORT void JNICALL Java_anypad_Gamepads_sensed(JNIEnv *env, jclass class, jint device, jint sensor, jlong at, jfloat x, jfloat y, jfloat z)
+{
+    char text[256];
+    jclass log = (*env)->FindClass(env, "android/util/Log");
+    snprintf(text, sizeof(text), "felt %d %d %lld %.9g %.9g %.9g", device, sensor, (long long)at, x, y, z);
+    (*env)->CallStaticVoidMethod(env, log, (*env)->GetStaticMethodID(env, log, "did", "(Ljava/lang/String;)V"), (*env)->NewStringUTF(env, text));
+}

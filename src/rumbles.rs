@@ -57,8 +57,8 @@ impl<K: Clone + Ord> Rumbles<K> {
         Some((gamepad, ask))
     }
 
-    /// Stop the first that goes on.
-    #[cfg_attr(not(desktop), allow(dead_code))]
+    /// Stop the first that goes on. (iOS's stop as they are let go of.)
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     pub fn stop_one(&mut self) -> Option<(K, Ask)> {
         let of = self.0.keys().next()?.clone();
         self.stop(&of)

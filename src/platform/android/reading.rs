@@ -7,12 +7,13 @@
 use super::mappings::{ANDROID, ANDROID_TO_28};
 use crate::devices::ids::*;
 use crate::devices::{self, System, UsbId};
-use crate::gamepad::Info;
+use crate::gamepad::{Info, Light, Sensor, SensorInfo};
 use crate::mapping::guid::{Guid, bus};
 use crate::mapping::numbered::Numbered;
 use crate::mapping::{Input, Mapping, Output, Span};
 use crate::pads::Pad;
 use crate::{Axis, Button};
+use std::borrow::Cow;
 
 /// The keys a gamepad may have (`KeyEvent.KEYCODE_*`), and each one's number as a button.
 pub const KEYS: [(i32, u8); 38] = [
@@ -97,6 +98,10 @@ pub struct Device {
     /// Which of the [`KEYS`] it has.
     pub has: Vec<bool>,
     pub ranges: Vec<Range>,
+    pub motors: usize,
+    /// Whether it has a light of any color.
+    pub light: bool,
+    pub sensors: Vec<Sensor>,
 }
 
 /// One of a device's axes, and from where to where it goes.
@@ -108,6 +113,15 @@ pub struct Range {
     pub length: f32,
 }
 
+/// A sensor by its type (`Sensor.TYPE_*`), if it is one of a gamepad's.
+pub fn sensor(of: i32) -> Option<Sensor> {
+    match of {
+        1 => Some(Sensor::Accelerometer),
+        4 => Some(Sensor::Gyroscope),
+        _ => None,
+    }
+}
+
 /// A gamepad as it is read.
 pub struct Reading {
     numbered: Numbered,
@@ -116,6 +130,7 @@ pub struct Reading {
     hat: Option<[i32; 2]>,
     /// Which of the d-pad's buttons the hat has down.
     dpad: [bool; 4],
+    motors: usize,
 }
 
 impl Reading {
@@ -159,12 +174,18 @@ impl Reading {
         guid.0[14..].copy_from_slice(&marks(&axes).to_le_bytes());
 
         let older = if version <= 28 { ANDROID_TO_28 } else { &[] };
-        let automatic = || automatic(device.id, buttons, marks(&axes), version).map(|binds| Mapping::made(guid, binds));
+        let automatic = || automatic(device.id, buttons, marks(&axes), version).map(|binds| Mapping { name: joy_con(device.id), ..Mapping::made(guid, binds) });
         let mapping = Mapping::find(own.iter().chain(older).chain(ANDROID), guid).cloned().or_else(automatic)?;
         let numbered = Numbered::new(&mapping, [axes.len(), count, 0], &Numbered::rests(device.id, axes.len())).unasked();
-        // (Its id has what it has in its version's place.)
-        let info = Info { version: 0, ..Info::mapped(&name, guid, &mapping) };
-        Some((Reading { numbered, axes, hat, dpad: [false; 4] }, info))
+        let info = Info {
+            // (Its id has what it has in its version's place.)
+            version: 0,
+            rumble: device.motors > 0,
+            light: if device.light { Light::Color } else { Light::None },
+            sensors: device.sensors.iter().map(|sensor| SensorInfo { sensor: *sensor, rate: 0.0 }).collect(),
+            ..Info::mapped(&name, guid, &mapping)
+        };
+        Some((Reading { numbered, axes, hat, dpad: [false; 4], motors: device.motors }, info))
     }
 
     /// A key went down or up.
@@ -192,6 +213,17 @@ impl Reading {
         }
     }
 
+    /// How strongly each of its motors is to shake, from 0 to 255. (One that is alone shakes for both.)
+    pub fn strengths(&self, strengths: [u16; 2]) -> Vec<i32> {
+        let [low, high] = strengths.map(|strength| f32::from(strength) / f32::from(u16::MAX));
+        let each: &[f32] = match self.motors {
+            0 => &[],
+            1 => &[low * 0.6 + high * 0.4],
+            _ => &[low, high],
+        };
+        each.iter().map(|strength| (strength * 255.0).round() as i32).collect()
+    }
+
     /// What it holds.
     pub fn pad(&self) -> Pad {
         self.numbered.pad()
@@ -216,6 +248,15 @@ fn marks(axes: &[Range]) -> u16 {
     let has = |least: usize, mark: u16| if axes.len() >= least { mark } else { 0 };
     let moved = axes.iter().any(|range| range.axis == axis::Z) && axes.iter().any(|range| range.axis > axis::Z && range.axis < axis::RZ);
     has(2, 0x3) | has(4, 0xc) | has(6, 0x30) | if moved { 0x8000 } else { 0 }
+}
+
+/// What a Joy-Con is called, if it is one.
+fn joy_con(id: UsbId) -> Option<Cow<'static, str>> {
+    match id {
+        (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_LEFT) => Some("Nintendo Switch Joy-Con (L)".into()),
+        (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_RIGHT) => Some("Nintendo Switch Joy-Con (R)".into()),
+        _ => None,
+    }
 }
 
 /// The mapping for a device that has none, by the buttons and axes it has.
@@ -323,6 +364,16 @@ mod tests {
         let pad = reading.pad();
         assert!(pad.held(Button::East) && pad.held(Button::DPadUp) && !pad.held(Button::DPadDown));
         assert_eq!((pad.axis(Axis::LeftX), pad.axis(Axis::TriggerLeft), pad.axis(Axis::TriggerRight)), (-1.0, 1.0, 0.0));
+    }
+
+    /// One with only one of the two sensors has that one. One motor shakes for both.
+    #[test]
+    fn it_has_what_android_says() {
+        let device = Device { motors: 1, sensors: vec![Sensor::Accelerometer], ..gamepad() };
+        let (reading, about) = Reading::of(&device, 35, &[]).unwrap();
+        assert!(about.rumble && about.light == Light::None);
+        assert_eq!(about.sensors.iter().map(|sensor| sensor.sensor).collect::<Vec<_>>(), [Sensor::Accelerometer]);
+        assert_eq!((reading.strengths([u16::MAX, 0]), reading.strengths([u16::MAX; 2])), (vec![153], vec![255]));
     }
 
     #[test]
