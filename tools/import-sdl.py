@@ -63,8 +63,8 @@ def text(name):
 
 # The mapping database: a table for each interface this library reads through a mapping, with its system.
 TABLES = {
-    "ifdef SDL_JOYSTICK_WGI": ("windows", "GAMING_INPUT", "Windows.Gaming.Input's"),
     "ifdef SDL_JOYSTICK_DINPUT": ("windows", "DIRECT_INPUT", "DirectInput's"),
+    "ifdef SDL_JOYSTICK_XINPUT": ("windows", "XINPUT", "XInput's, which is the same for every one"),
     "ifdef SDL_PLATFORM_MACOS": ("macos", "IOKIT", "IOKit's"),
     "ifdef SDL_JOYSTICK_MFI": ("macos", "GAME_CONTROLLER", "GameController's"),
     "if defined(SDL_JOYSTICK_LINUX) || defined(SDL_PLATFORM_OPENBSD)": ("linux", "EVDEV", "evdev's"),
@@ -114,6 +114,8 @@ def input(field):
 
 def mapping(row):
     digits, name, *fields = row.rstrip(",").split(",")
+    # (One for all there are has no id.)
+    digits = "0" * 32 if digits == "xinput" else digits
     if not re.fullmatch(r"[0-9a-f]{32,}", digits):
         sys.exit(f"mappings: no id in {row}")
     left_out["ids with digits too many, which SDL doesn't read"] += len(digits) > 32
@@ -206,10 +208,9 @@ LISTS = {
     "blacklist_devices": ("NO_JOYSTICK", "Devices that say they are joysticks and are none"),
     "gamecube_devices": ("GAMECUBE", "GameCube controllers, and pads made like them"),
     "rog_gamepad_mice": ("ROG_MICE", "Mice that say they are joysticks too"),
-    "wheel_devices": ("WHEELS", "Wheels"),
     "zero_centered_devices": ("ZERO_CENTERED", "Joysticks whose every axis rests at 0"),
 }
-UNUSED = {"arcadestick_devices", "flightstick_devices", "throttle_devices"}
+UNUSED = {"arcadestick_devices", "flightstick_devices", "throttle_devices", "wheel_devices"}
 source = (joystick / "SDL_joystick.c").read_text()
 count, body = 0, "use crate::platform::desktop::devices::UsbId;\n"
 for name, rows in re.findall(r"static Uint32 initial_(\w+)\[\] = \{(.*?)\n\};", source, re.S):

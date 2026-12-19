@@ -387,13 +387,16 @@ fn flydigi() -> Vec<Case> {
         }
         case
     };
-    vec![
+    let mut cases = vec![
         first("Flydigi Apex 4", 84),
         first("Flydigi Vader 4 Pro", 85),
         first("Flydigi Vader 3, by its name", 1).named("VADER3"),
         takes("Flydigi Apex 5", PRODUCT_FLYDIGI_V2_APEX, "03", 128),
         takes("Flydigi Vader 5 Pro", PRODUCT_FLYDIGI_V2_VADER, "00", 130),
-    ]
+    ];
+    // (Their own interface says it is their own. Only that one is read.)
+    cases.iter_mut().for_each(|case| case.info.usages = vec![(USAGEPAGE_VENDOR_FLYDIGI, 1)]);
+    cases
 }
 
 fn sinput() -> Vec<Case> {

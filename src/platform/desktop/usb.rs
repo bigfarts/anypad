@@ -247,13 +247,11 @@ impl Device for Opened {
 }
 
 /// The interface some controllers have beside their HID one, which takes commands and answers them.
-#[cfg_attr(windows, allow(dead_code))]
 pub(super) struct Commands {
     commands: Endpoint<Bulk, Out>,
     answers: Endpoint<Bulk, In>,
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 impl Commands {
     /// The one of the device that `is_it`.
     pub fn of(is_it: impl Fn(&DeviceInfo) -> bool) -> io::Result<Commands> {

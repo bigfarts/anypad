@@ -185,9 +185,9 @@ impl About {
         // (The program `xow` reads a controller over raw USB, and this is what it makes of it.)
         let is_xows = self.id == (VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_S) && version == 0 && self.name == "Xbox One S Controller";
         line.tell(0, News::Joystick { twins: if is_xows { Twins::None } else { Twins::OfId(self.id) } });
-        let labels = Labels::of(&reader.steam, self.slot);
+        let (labels, slot) = (Labels::of(&reader.steam), self.slot);
         line.thread(move |line| {
-            if let Err(why) = joystick.read(numbered, &line, labels) {
+            if let Err(why) = joystick.read(numbered, &line, labels, slot) {
                 log::debug!("gamepad: a joystick is gone: {why}");
             }
         });
@@ -426,14 +426,14 @@ impl Joystick {
     }
 
     /// Read it till it is gone, or not wanted.
-    fn read(mut self, mut numbered: Numbered, line: &Line, mut labels: Labels) -> io::Result<()> {
-        numbered.by_label = labels.now();
+    fn read(mut self, mut numbered: Numbered, line: &Line, mut labels: Labels, slot: Option<u32>) -> io::Result<()> {
+        numbered.by_label = labels.now(|| slot);
         self.ask_all(&mut numbered)?;
         let mut held = numbered.pad();
         line.tell(0, News::Holds(held));
         let (mut lost, mut events) = (false, [0; EVENT * 64]);
         while line.wanted() {
-            numbered.by_label = labels.now();
+            numbered.by_label = labels.now(|| slot);
             if !ready(&self.device, LOOKS)? {
                 continue;
             }

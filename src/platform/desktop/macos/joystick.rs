@@ -5,7 +5,7 @@ use super::mappings::IOKIT;
 use super::{LOOKS, Opened, game_controller, number};
 use crate::platform::desktop::devices::{self, Kind, System, Twins};
 use crate::platform::desktop::guid::{Guid, bus};
-use crate::platform::desktop::hid::{Device, Info, Otherwise};
+use crate::platform::desktop::hid::{Device, Info, Otherwise, is_joystick};
 use crate::platform::desktop::ids::*;
 use crate::platform::desktop::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::platform::desktop::numbered::{HIGH, LOW, Numbered};
@@ -25,10 +25,10 @@ pub(super) fn otherwise(reader: &Reader, device: &IOHIDDevice, info: &Info) -> O
     if !info.driver_360 && game_controller::reads(device) {
         return None;
     }
-    let (id, mut labels) = (info.id, Labels::of(&reader.steam, slot));
+    let (id, mut labels) = (info.id, Labels::of(&reader.steam));
     Some(Box::new(move |mut device: Opened, line: &Line| {
-        line.tell(0, News::Joystick { twins: Twins::None });
-        if let Err(why) = read(&mut device, id == NACON_UNLIMITED, &mapping, &mut labels, line, id) {
+        line.tell(0, News::Joystick { twins: Twins::OfId(id) });
+        if let Err(why) = read(&mut device, id == NACON_UNLIMITED, &mapping, || labels.now(|| slot), line, id) {
             log::debug!("gamepad: a joystick is gone: {why}");
         }
     }))
@@ -39,9 +39,8 @@ pub(super) const NACON_UNLIMITED: devices::UsbId = (VENDOR_NACON_ALT, PRODUCT_NA
 
 /// The mapping for a device that is first of all a joystick, and which of Steam's own it is.
 pub(super) fn mapping(reader: &Reader, info: &Info, first: (u16, u16)) -> Option<(Mapping, Option<u32>)> {
-    let is_joystick = matches!(first, (USAGEPAGE_GENERIC_DESKTOP, USAGE_GENERIC_JOYSTICK | USAGE_GENERIC_GAMEPAD | USAGE_GENERIC_MULTIAXISCONTROLLER));
     // (Xbox's newer ones say nothing this way.)
-    if !is_joystick || (devices::kind(info.id) == Kind::XboxOne && !info.driver_360) {
+    if !is_joystick(first) || (devices::kind(info.id) == Kind::XboxOne && !info.driver_360) {
         return None;
     }
     if devices::ignored(System::MacOs, &reader.steam, info.id, info.version, &info.name()) {
@@ -56,16 +55,16 @@ pub(super) fn mapping(reader: &Reader, info: &Info, first: (u16, u16)) -> Option
 }
 
 /// Read it till it is gone, or not wanted.
-fn read(device: &mut Opened, unlimited: bool, mapping: &Mapping, labels: &mut Labels, line: &Line, id: devices::UsbId) -> io::Result<()> {
+fn read(device: &mut Opened, unlimited: bool, mapping: &Mapping, mut by_label: impl FnMut() -> bool, line: &Line, id: devices::UsbId) -> io::Result<()> {
     let mut elements = Elements::of(elements(&device.device));
     let mut numbered = Numbered::new(mapping, elements.counts(), &Numbered::rests(id, elements.axes.len()));
-    numbered.by_label = labels.now();
+    numbered.by_label = by_label();
     // (Where its axes rest may be known before it says anything. Its hats would all be up.)
     elements.turn_axes(&mut numbered, unlimited, |element| value(&device.device, element));
     let mut held = numbered.pad();
     line.tell(0, News::Holds(held));
     while line.wanted() {
-        numbered.by_label = labels.now();
+        numbered.by_label = by_label();
         if device.read(LOOKS)?.is_none() {
             continue;
         }

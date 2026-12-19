@@ -26,8 +26,8 @@ pub(super) struct Steam {
 /// behind it.
 #[derive(Debug, Default)]
 pub(super) struct Labels {
-    /// Where Steam says so, and of which of its gamepads.
-    said: Option<(PathBuf, u32)>,
+    /// Where Steam says so.
+    said: Option<PathBuf>,
     by_label: bool,
     looked: Option<Instant>,
 }
@@ -36,15 +36,16 @@ pub(super) struct Labels {
 const LOOKS: Duration = Duration::from_secs(3);
 
 impl Labels {
-    pub fn of(steam: &Steam, slot: Option<u32>) -> Labels {
-        Labels { said: steam.behind.clone().zip(slot), ..Labels::default() }
+    pub fn of(steam: &Steam) -> Labels {
+        Labels { said: steam.behind.clone(), ..Labels::default() }
     }
 
-    pub fn now(&mut self) -> bool {
-        if let Some((file, slot)) = &self.said
+    /// The same now, for the one that `slot` says it is of Steam's, if it is one.
+    pub fn now(&mut self, slot: impl FnOnce() -> Option<u32>) -> bool {
+        if let Some(file) = &self.said
             && self.looked.is_none_or(|looked| looked.elapsed() >= LOOKS)
         {
-            self.by_label = std::fs::read_to_string(file).is_ok_and(|said| is_by_label(&said, *slot));
+            self.by_label = slot().is_some_and(|slot| std::fs::read_to_string(file).is_ok_and(|said| is_by_label(&said, slot)));
             self.looked = Some(Instant::now());
         }
         self.by_label
@@ -59,7 +60,13 @@ fn is_by_label(said: &str, slot: u32) -> bool {
 
 impl Steam {
     pub fn here() -> Steam {
-        Steam::told(|name| std::env::var(name).ok())
+        let steam = Steam::told(|name| std::env::var(name).ok());
+        // (In Proton there are only the controllers that are the game's, and its own have other ids.)
+        #[cfg(windows)]
+        if steam.gives_its_own && super::system::is_wine() {
+            return Steam { taken: Vec::new(), left: Vec::new(), ..steam };
+        }
+        steam
     }
 
     fn told(value: impl Fn(&str) -> Option<String>) -> Steam {

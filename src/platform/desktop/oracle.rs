@@ -1,9 +1,7 @@
 //! SDL itself, for the tests to ask what it makes of the same controllers. `tools/against-sdl` makes the programs.
 
 use crate::Button;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::platform::desktop::guid::crc16;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::platform::desktop::mapping::{Input, Mapping};
 use crate::platform::pads::{AXES, Pad};
 use std::io::{BufRead, BufReader, Lines, Write};
@@ -74,7 +72,6 @@ pub fn state(pad: &Pad) -> (Vec<Button>, [i32; 6]) {
 }
 
 /// Whether two are the same, but for what SDL cuts off and this rounds.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn same(sdl: &State, ours: &State) -> bool {
     match (sdl, ours) {
         (Some((held, axes)), Some((our_held, our_axes))) => held == our_held && axes.iter().zip(our_axes).all(|(sdl, ours)| sdl.abs_diff(*ours) <= 1),
@@ -84,7 +81,6 @@ pub fn same(sdl: &State, ours: &State) -> bool {
 }
 
 /// How many buttons, axes and hats a device has at least that a mapping is for.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn needs(mapping: &Mapping) -> [usize; 3] {
     let mut counts = [0; 3];
     for (_, input) in mapping.binds.iter() {
@@ -99,9 +95,40 @@ pub fn needs(mapping: &Mapping) -> [usize; 3] {
 }
 
 /// A name that has this CRC.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn named(crc: u16) -> String {
     (0..u32::MAX).map(|number| format!("A Pad {number:x}")).find(|name| crc16(0, name.as_bytes()) == crc).unwrap()
+}
+
+/// What differs of one kind of devices.
+#[cfg(any(windows, target_os = "macos"))]
+pub struct Differ {
+    what: &'static str,
+    pub devices: usize,
+    pub there: usize,
+    states: usize,
+    found: Vec<String>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Differ {
+    pub fn new(what: &'static str) -> Differ {
+        Differ { what, devices: 0, there: 0, states: 0, found: Vec::new() }
+    }
+
+    pub fn same(&mut self, when: impl FnOnce() -> String, sdl: State, ours: State) -> bool {
+        self.states += 1;
+        let same = same(&sdl, &ours);
+        if !same {
+            self.found.push(format!("  {}\n    SDL  {sdl:?}\n    ours {ours:?}", when()));
+        }
+        same
+    }
+
+    pub fn done(self) {
+        println!("{} {}, {} of them gamepads: {} states compared, {} differ", self.devices, self.what, self.there, self.states, self.found.len());
+        self.found.iter().take(8).for_each(|how| println!("{how}"));
+        assert!(self.found.is_empty() && self.there > 0, "this differs from SDL");
+    }
 }
 
 /// A program with SDL in it. It says what SDL's gamepad holds after everything it is told.
@@ -112,6 +139,12 @@ pub struct Oracle {
 }
 
 impl Oracle {
+    /// The one whose path is given, for a system's own devices.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn given() -> Oracle {
+        Oracle::new(&mut Command::new(std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program with SDL")))
+    }
+
     pub fn new(program: &mut Command) -> Oracle {
         // (SDL has one against twelve buttons, which it reads all the same.)
         let mut child = program.env("SDL_ASSERT", "ignore").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();

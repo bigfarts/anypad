@@ -4,13 +4,11 @@
 //! system's own module lists and opens its HID devices, and reads the interfaces of its own it has for joysticks, whose
 //! numbers a [`mapping`] makes a gamepad's ([`numbered`]). What is no HID device to a system is read over raw USB, in
 //! [`usb`]. Each device has a thread, which tells of it ([`reader`]), and [`roster`] makes gamepads of what they tell.
-//! (Windows's part is still to come.)
 
 mod devices;
 #[cfg(all(test, target_os = "linux"))]
 mod emulated;
 mod guid;
-#[cfg_attr(windows, allow(dead_code))]
 mod hid;
 #[rustfmt::skip]
 mod ids;

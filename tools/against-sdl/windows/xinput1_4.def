@@ -1,0 +1,7 @@
+EXPORTS
+    XInputGetState
+    XInputSetState
+    XInputGetCapabilities
+    XInputGetStateEx @100 NONAME
+    XInputGetCapabilitiesEx=capabilities_and_ids @108 NONAME
+    made_up

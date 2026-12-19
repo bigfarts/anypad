@@ -10,45 +10,10 @@ use crate::platform::desktop::devices::{Kind, kind};
 use crate::platform::desktop::hid::Info;
 use crate::platform::desktop::ids::*;
 use crate::platform::desktop::numbered::Numbered;
-use crate::platform::desktop::oracle::{Dice, Oracle, State, named, needs, same, state};
+use crate::platform::desktop::oracle::{Dice, Differ, Oracle, named, needs, state};
 use crate::platform::desktop::reader::Reader;
 use crate::platform::desktop::steam::Steam;
 use std::collections::HashSet;
-use std::process::Command;
-
-fn oracle() -> Oracle {
-    Oracle::new(&mut Command::new(std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program with SDL")))
-}
-
-/// What differs of one kind of devices.
-struct Differ {
-    what: &'static str,
-    devices: usize,
-    there: usize,
-    states: usize,
-    found: Vec<String>,
-}
-
-impl Differ {
-    fn new(what: &'static str) -> Differ {
-        Differ { what, devices: 0, there: 0, states: 0, found: Vec::new() }
-    }
-
-    fn same(&mut self, when: impl FnOnce() -> String, sdl: State, ours: State) -> bool {
-        self.states += 1;
-        let same = same(&sdl, &ours);
-        if !same {
-            self.found.push(format!("  {}\n    SDL  {sdl:?}\n    ours {ours:?}", when()));
-        }
-        same
-    }
-
-    fn done(self) {
-        println!("{} {}, {} of them gamepads: {} states compared, {} differ", self.devices, self.what, self.there, self.states, self.found.len());
-        self.found.iter().take(8).for_each(|how| println!("{how}"));
-        assert!(self.found.is_empty() && self.there > 0, "this differs from SDL");
-    }
-}
 
 /// A HID device: what it is, and each element's type, ends and value, and which it is a child of.
 #[derive(Clone, Debug, Default)]
@@ -177,7 +142,7 @@ fn jumbled(like: &Hid, dice: &mut Dice) -> Hid {
 #[test]
 #[ignore = "needs SDL: tools/against-sdl/build-systems.sh"]
 fn joysticks() {
-    let (mut oracle, mut dice) = (oracle(), Dice::NEW);
+    let (mut oracle, mut dice) = (Oracle::given(), Dice::NEW);
     let (reader, ..) = Reader::new(Steam { gives_its_own: false, ..Steam::default() });
     let mut known: Vec<Hid> = IOKIT.iter().map(|mapping| of_mapping(mapping, &mut dice)).collect();
     // (With a maker's name its own is another name, so it has any mapping of its id that asks for none.)
@@ -268,7 +233,7 @@ const NAMES: [&str; 12] = [
 #[test]
 #[ignore = "needs SDL: tools/against-sdl/build-systems.sh"]
 fn game_controllers() {
-    let (mut oracle, mut dice) = (oracle(), Dice::NEW);
+    let (mut oracle, mut dice) = (Oracle::given(), Dice::NEW);
     let (mut differ, steam, mut seen) = (Differ::new("of the framework's"), Steam::default(), HashSet::new());
     for number in 0..3000 {
         differ.devices += 1;

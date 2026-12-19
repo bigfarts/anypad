@@ -144,7 +144,7 @@ impl Controller<'_> {
 
     /// Have the first driver that is the one for it read it, till it is gone. It is none's if this says no.
     fn run(mut self) -> bool {
-        DRIVERS.iter().any(|kind| (kind.may_be)(&self.info, self.pad_type) && ((kind.run)(&mut self).is_err() || self.found))
+        self.info.for_games() && DRIVERS.iter().any(|kind| (kind.may_be)(&self.info, self.pad_type) && ((kind.run)(&mut self).is_err() || self.found))
     }
 }
 
@@ -159,11 +159,11 @@ impl Reader {
     pub fn attach<D: Device + 'static>(&self, info: Info, open: impl FnOnce() -> io::Result<D> + Send + 'static, otherwise: Option<Otherwise<D>>) {
         let name = info.name();
         log::debug!("gamepad: a device: {name}, {:04x}:{:04x}, usages {:02x?}", info.id.0, info.id.1, info.usages);
-        if !info.for_games() || devices::ignored(System::HERE, &self.steam, info.id, info.version, &name) {
+        if devices::ignored(System::HERE, &self.steam, info.id, info.version, &name) {
             return;
         }
         let pad_type = info.pad_type();
-        let may_be = DRIVERS.iter().any(|kind| (kind.may_be)(&info, pad_type));
+        let may_be = info.for_games() && DRIVERS.iter().any(|kind| (kind.may_be)(&info, pad_type));
         if !may_be && otherwise.is_none() {
             return;
         }

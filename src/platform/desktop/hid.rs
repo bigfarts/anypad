@@ -21,7 +21,7 @@ mod xbox_one;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use controller::bench::answer;
 pub(super) use controller::Device;
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 pub(super) use controller::Otherwise;
 #[cfg(target_os = "linux")]
 pub(super) use descriptor::usages;
@@ -111,9 +111,15 @@ impl Info {
         devices::pad_type_by_interface(self.id.0, self.interface, self.class).unwrap_or_else(|| devices::pad_type(self.id, Some(&self.name()), false))
     }
 
-    /// Whether it says it is something to play with. Nothing else is opened: macOS asks its user before a program may
-    /// read a keyboard.
-    fn for_games(&self) -> bool {
+    /// Whether it says it is a joystick, which the system may read itself.
+    #[cfg(windows)]
+    pub fn is_joystick(&self) -> bool {
+        self.usages.iter().any(|usage| is_joystick(*usage))
+    }
+
+    /// Whether it says it is something to play with that a driver may be for. Nothing else is opened: macOS asks its user
+    /// before a program may read a keyboard.
+    pub fn for_games(&self) -> bool {
         self.usages.is_empty() || self.usages.iter().any(|usage| self.is_for_games(*usage))
     }
 
@@ -128,12 +134,13 @@ impl Info {
             VENDOR_FLYDIGI_V1 | VENDOR_FLYDIGI_V2 => page == USAGEPAGE_VENDOR_FLYDIGI,
             // (It says it is for games, and not what.)
             VENDOR_NINTENDO if self.id.1 == PRODUCT_NINTENDO_GAMECUBE_ADAPTER => true,
-            _ => {
-                page == USAGEPAGE_GENERIC_DESKTOP
-                    && matches!(usage, USAGE_GENERIC_JOYSTICK | USAGE_GENERIC_GAMEPAD | USAGE_GENERIC_MULTIAXISCONTROLLER)
-            }
+            _ => is_joystick((page, usage)),
         }
     }
+}
+
+pub(super) fn is_joystick((page, usage): Usage) -> bool {
+    page == USAGEPAGE_GENERIC_DESKTOP && matches!(usage, USAGE_GENERIC_JOYSTICK | USAGE_GENERIC_GAMEPAD | USAGE_GENERIC_MULTIAXISCONTROLLER)
 }
 
 /// `N` of a report's bytes, if it has them.

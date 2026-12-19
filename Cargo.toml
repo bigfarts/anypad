@@ -41,6 +41,21 @@ nusb = "0.2"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
 objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "hid", "libc", "objc2"] }
 
+# Windows's HID devices, DirectInput and XInput.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", default-features = false, features = [
+    "std",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Devices_Properties",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Input_XboxController",
+] }
+
 # Linux's HID devices.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1", features = ["event", "fs"] }
@@ -59,6 +74,10 @@ ndk-context = "0.1"
 # (Made-up controllers of GameController's, for its tests.)
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSObject"] }
+
+# (A pipe is a HID device for its tests.)
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", default-features = false, features = ["Win32_System_Pipes"] }
 
 [build-dependencies]
 cfg_aliases = "0.2"
