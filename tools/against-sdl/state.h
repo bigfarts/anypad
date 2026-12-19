@@ -4,14 +4,36 @@
  * b<power>,<percent>, its battery; f<touchpad>,<finger>,<x>,<y>,<pressure> for each finger that is on one; and
  * s<sensor>,<x>,<y>,<z>,<nanoseconds> for each thing a sensor has said since the last.
  */
+static SDL_Event felt[256];
+static int feelings;
+
+/* All but its buttons and its axes. */
+static void print_rest(SDL_Gamepad *pad)
+{
+    int percent;
+    SDL_PowerState power = SDL_GetGamepadPowerInfo(pad, &percent);
+    printf(" b%d,%d", (int)power, percent);
+    for (int touchpad = 0; touchpad < SDL_GetNumGamepadTouchpads(pad); ++touchpad) {
+        for (int finger = 0; finger < SDL_GetNumGamepadTouchpadFingers(pad, touchpad); ++finger) {
+            bool down;
+            float x, y, pressure;
+            if (SDL_GetGamepadTouchpadFinger(pad, touchpad, finger, &down, &x, &y, &pressure) && down) {
+                printf(" f%d,%d,%.9g,%.9g,%.9g", touchpad, finger, x, y, pressure);
+            }
+        }
+    }
+    for (int i = 0; i < feelings; ++i) {
+        const SDL_GamepadSensorEvent *sensor = &felt[i].gsensor;
+        printf(" s%d,%.9g,%.9g,%.9g,%llu", (int)sensor->sensor, sensor->data[0], sensor->data[1], sensor->data[2], (unsigned long long)sensor->sensor_timestamp);
+    }
+    feelings = 0;
+}
+
 static void print_state(SDL_Gamepad *pad)
 {
-    static SDL_Event events[256];
-    int said = SDL_PeepEvents(events, SDL_arraysize(events), SDL_GETEVENT, SDL_EVENT_GAMEPAD_SENSOR_UPDATE, SDL_EVENT_GAMEPAD_SENSOR_UPDATE);
     unsigned held = 0;
-    int percent;
-    SDL_PowerState power;
 
+    feelings = SDL_PeepEvents(felt, SDL_arraysize(felt), SDL_GETEVENT, SDL_EVENT_GAMEPAD_SENSOR_UPDATE, SDL_EVENT_GAMEPAD_SENSOR_UPDATE);
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     if (!pad) {
         puts("-");
@@ -25,21 +47,7 @@ static void print_state(SDL_Gamepad *pad)
     for (int axis = 0; axis < SDL_GAMEPAD_AXIS_COUNT; ++axis) {
         printf(" %d", SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)axis));
     }
-    power = SDL_GetGamepadPowerInfo(pad, &percent);
-    printf(" b%d,%d", (int)power, percent);
-    for (int touchpad = 0; touchpad < SDL_GetNumGamepadTouchpads(pad); ++touchpad) {
-        for (int finger = 0; finger < SDL_GetNumGamepadTouchpadFingers(pad, touchpad); ++finger) {
-            bool down;
-            float x, y, pressure;
-            if (SDL_GetGamepadTouchpadFinger(pad, touchpad, finger, &down, &x, &y, &pressure) && down) {
-                printf(" f%d,%d,%.9g,%.9g,%.9g", touchpad, finger, x, y, pressure);
-            }
-        }
-    }
-    for (int i = 0; i < said; ++i) {
-        const SDL_GamepadSensorEvent *sensor = &events[i].gsensor;
-        printf(" s%d,%.9g,%.9g,%.9g,%llu", (int)sensor->sensor, sensor->data[0], sensor->data[1], sensor->data[2], (unsigned long long)sensor->sensor_timestamp);
-    }
+    print_rest(pad);
     putchar('\n');
     fflush(stdout);
 }

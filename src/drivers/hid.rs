@@ -33,7 +33,7 @@ pub use switch::Half;
 
 use crate::devices::{self, PadType, UsbId};
 use crate::devices::ids::*;
-use crate::gamepad::{Connection, Info, Labels};
+use crate::gamepad::{Connection, GRAVITY, Info, Labels};
 use crate::mapping::guid::{Guid, bus};
 use crate::pads::{AXES, Pad};
 use crate::{Axis, Button};
@@ -84,9 +84,6 @@ const QUIET: Duration = Duration::from_millis(500);
 
 /// How long one that always has something to say may take to, at first.
 const FIRST: Duration = Duration::from_millis(100);
-
-/// The pull of the earth, in m/s².
-const GRAVITY: f32 = 9.806_65;
 
 /// A HID device, as its system lists it.
 #[derive(Clone, Debug, Default)]

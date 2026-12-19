@@ -1,7 +1,9 @@
-/* What SDL's first gamepad holds by its events, said as a line: its buttons as bits, and its axes. (Asked for an axis,
+/* What SDL's first gamepad holds by its events, said as a line (state.h). (Asked for an axis,
    SDL says where it is though it has never moved, which may be where no hand has put it.) */
 #include <SDL3/SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include "state.h"
 
 static SDL_Gamepad *pad;
 static unsigned held;
@@ -17,6 +19,8 @@ static void take_events(void)
             held |= 1u << event.gbutton.button;
         } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
             held &= ~(1u << event.gbutton.button);
+        } else if (event.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE && feelings < SDL_arraysize(felt)) {
+            felt[feelings++] = event;
         }
     }
 }
@@ -36,6 +40,7 @@ static void answer(void)
         if (count > 0) {
             held = 0;
             SDL_zeroa(axes);
+            feelings = 0;
             pad = SDL_OpenGamepad(ids[0]);
             SDL_UpdateGamepads();
             take_events();
@@ -49,6 +54,7 @@ static void answer(void)
         for (int axis = 0; axis < SDL_GAMEPAD_AXIS_COUNT; ++axis) {
             printf(" %d", axes[axis]);
         }
+        print_rest(pad);
         putchar('\n');
     }
     fflush(stdout);

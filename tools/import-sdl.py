@@ -142,8 +142,13 @@ def mapping(row):
                 sys.exit(f"mappings: {what}:{value} in {row}")
             if bind not in binds:
                 binds.append(bind)
-    crc = f"Some(0x{crc:04x})" if crc else "None"
-    return (digits, crc), f"    // {name}\n    Mapping {{ id: Guid::hex(0x{digits}), crc: {crc}, binds: Borrowed(&[{', '.join(binds)}]) }},\n"
+    # What is on its first four buttons. (One without a name has its device's.)
+    face = "GameCube" if labels or "GAMECUBE_LABELS" in row else "Nintendo" if "BUTTON_LABELS" in row else None
+    made = f"Mapping::nameless(" if name == "*" else f"Mapping::of({text(name)[5:-1]}, "
+    made += f"0x{digits}, &[{', '.join(binds)}])"
+    made += f".named(0x{crc:04x})" if crc else ""
+    made += f".labeled(Labels::{face})" if face else ""
+    return (digits, crc), f"    {made},\n"
 
 
 sections, inside = {}, []
@@ -180,10 +185,9 @@ for section, (system, table, what) in TABLES.items():
 for system, tables in systems.items():
     used = [side for side in ("DOWN", "LEFT", "RIGHT", "UP") if re.search(rf"\b{side}\b", tables)]
     words = ", ".join(sorted([*used, "Input::*", "Mapping", "Output::*", "Span::*"]))
+    uses = "use crate::gamepad::Labels;\n" * ("Labels::" in tables)
     write(f"{system}/mappings", "Its devices' mappings", "SDL_gamepad_db.h", f"""use crate::{{Axis::*, Button::*}};
-use crate::mapping::guid::Guid;
-use crate::mapping::{{{words}}};
-use std::borrow::Cow::Borrowed;
+{uses}use crate::mapping::{{{words}}};
 {tables}""")
 for section, rows in sections.items():
     left_out[f"{section.split('_')[-1]}'s mappings"] = len(rows)

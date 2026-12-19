@@ -7,7 +7,8 @@
 pub mod guid;
 pub mod numbered;
 
-use crate::devices::lists;
+use crate::devices::{PadType, lists};
+use crate::gamepad::Labels;
 use crate::{Axis, Button};
 use guid::Guid;
 use std::borrow::Cow;
@@ -20,9 +21,15 @@ pub const LEFT: u8 = 8;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mapping {
+    /// The device's. (One without has its own.)
+    pub name: Option<Cow<'static, str>>,
     pub id: Guid,
     /// The CRC-16 of the device's name, where several devices share the id.
     pub crc: Option<u16>,
+    /// What type it is, if its id doesn't say that.
+    pub pad_type: Option<PadType>,
+    /// What is on its first four buttons, if its type doesn't say that.
+    pub labels: Option<Labels>,
     pub binds: Cow<'static, [(Output, Input)]>,
 }
 
@@ -55,21 +62,56 @@ pub enum Span {
 }
 
 impl Mapping {
+    /// A known device's.
+    pub const fn of(name: &'static str, id: u128, binds: &'static [(Output, Input)]) -> Mapping {
+        Mapping { name: Some(Cow::Borrowed(name)), id: Guid::hex(id), crc: None, pad_type: None, labels: None, binds: Cow::Borrowed(binds) }
+    }
+
+    /// One for devices that each have a name of their own.
+    pub const fn nameless(id: u128, binds: &'static [(Output, Input)]) -> Mapping {
+        Mapping { name: None, id: Guid::hex(id), crc: None, pad_type: None, labels: None, binds: Cow::Borrowed(binds) }
+    }
+
+    /// One made for a device.
+    pub fn made(id: Guid, binds: Vec<(Output, Input)>) -> Mapping {
+        Mapping { name: None, id, crc: None, pad_type: None, labels: None, binds: Cow::Owned(binds) }
+    }
+
+    /// Only for those of its devices whose name has this CRC.
+    pub const fn named(mut self, crc: u16) -> Mapping {
+        self.crc = Some(crc);
+        self
+    }
+
+    pub const fn labeled(mut self, labels: Labels) -> Mapping {
+        self.labels = Some(labels);
+        self
+    }
+
     /// Read a line of text. What it says that isn't known is passed over.
     pub fn parse(line: &str) -> Option<Mapping> {
-        let line = line.replace(' ', "");
-        let mut fields = line.trim().split(',');
-        let id = fields.next()?.get(..32).filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit()))?;
-        let _name = fields.next()?;
-        let id = Guid::parse(id);
+        let (id, rest) = line.trim().split_once(',')?;
+        let (name, rest) = rest.split_once(',')?;
+        let id = Guid::parse(id.get(..32).filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit()))?);
+        let line = rest.replace(' ', "");
         let info = id.info();
         const GAMECUBES: [Button; 4] = [Button::South, Button::West, Button::East, Button::North];
         // (A GameCube controller's is by its labels unless it is said.)
-        let gamecubes = !line.contains(",hint:") && lists::GAMECUBE.contains(&(info.vendor, info.product));
+        let gamecubes = !line.split(',').any(|field| field.starts_with("hint:")) && lists::GAMECUBE.contains(&(info.vendor, info.product));
         let (mut crc, mut binds, mut swapped) = ((info.crc != 0).then_some(info.crc), Vec::new(), gamecubes.then_some(GAMECUBES));
-        for (what, value) in fields.filter_map(|field| field.split_once(':')) {
+        let (mut pad_type, mut face, mut hinted) = (None, None, gamecubes.then_some(Labels::GameCube));
+        for (what, value) in line.split(',').filter_map(|field| field.split_once(':')) {
+            if what == "hint" {
+                let labels = [("GAMECUBE_LABELS", Labels::GameCube), ("BUTTON_LABELS", Labels::Nintendo)];
+                hinted = hinted.or(labels.into_iter().find(|(of, _)| value.contains(of)).map(|(_, labels)| labels));
+            }
             match (what, value) {
                 ("crc", crc16) => crc = crc.or(u16::from_str_radix(crc16, 16).ok()),
+                ("type", name) => pad_type = PadType::parse(name),
+                ("face", "abxy") => face = Some(Labels::Xbox),
+                ("face", "axby") => face = Some(Labels::GameCube),
+                ("face", "bayx") => face = Some(Labels::Nintendo),
+                ("face", "sony") => face = Some(Labels::PlayStation),
                 // (With a `!` before them these say the mapping is by place already.)
                 ("hint", "SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1") => swapped = Some([Button::East, Button::South, Button::North, Button::West]),
                 ("hint", "SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1") => swapped = Some(GAMECUBES),
@@ -85,7 +127,8 @@ impl Mapping {
                 }
             }
         }
-        Some(Mapping { id: id.with_crc(0), crc, binds: binds.into() })
+        let name = (name != "*").then(|| name.to_string().into());
+        Some(Mapping { name, id: id.with_crc(0), crc, pad_type, labels: face.or(hinted), binds: binds.into() })
     }
 
     /// The mapping for a device, whose id has its name's CRC in it. One for its own version goes before one for
@@ -185,8 +228,9 @@ mod tests {
 
     #[test]
     fn a_line_is_read() {
-        let mapping = Mapping::parse(&format!("{ID},A Pad: 2,a:b1,-leftx:h0.8,righty:-a3~,lefttrigger:a4,crc:1a2b,guide:,nothing:b2,platform:Linux,")).unwrap();
-        assert_eq!((mapping.id, mapping.crc), (Guid::parse(ID), Some(0x1a2b)));
+        let mapping = Mapping::parse(&format!("{ID},A Pad: 2,type:ps5,a:b1,-leftx:h0.8,righty:-a3~,lefttrigger:a4,crc:1a2b,guide:,nothing:b2,platform:Linux,")).unwrap();
+        assert_eq!((mapping.name.as_deref(), mapping.id, mapping.crc), (Some("A Pad: 2"), Guid::parse(ID), Some(0x1a2b)));
+        assert_eq!((mapping.pad_type, mapping.labels), (Some(PadType::Ps5), None));
         let binds = [
             (Output::Press(Button::South), Input::Button(1)),
             (Output::Move(Axis::LeftX, Span::Lower), Input::Hat(0, LEFT)),
@@ -205,6 +249,10 @@ mod tests {
         let gamecubes = |hint: &str| Mapping::parse(&format!("03000000790000004318000010010000,A Pad,b:b2,{hint}")).unwrap().binds[0].0;
         assert_eq!(gamecubes(""), Output::Press(Button::West));
         assert_eq!(gamecubes("hint:!SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,"), Output::Press(Button::East));
+        let labels = |rest: &str| Mapping::parse(&format!("{ID},*,a:b0,{rest}")).map(|mapping| (mapping.name, mapping.labels)).unwrap();
+        assert_eq!(labels(""), (None, None));
+        assert_eq!(labels("hint:!SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,"), (None, Some(Labels::Nintendo)));
+        assert_eq!(labels("hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,face:sony,"), (None, Some(Labels::PlayStation)));
     }
 
     /// The name's CRC may be in the id.
@@ -218,7 +266,7 @@ mod tests {
     #[test]
     fn the_nearest_mapping_is_found() {
         let device = Guid::parse(ID);
-        let mapping = |version, crc| Mapping { id: device.with_version(version), crc, binds: Vec::new().into() };
+        let mapping = |version, crc| Mapping { crc, ..Mapping::made(device.with_version(version), Vec::new()) };
         let version = device.info().version;
         let nearest = [mapping(version, Some(7)), mapping(version, None), mapping(9, Some(7)), mapping(9, None)];
         for from in 0..nearest.len() {

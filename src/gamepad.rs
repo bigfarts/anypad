@@ -1,6 +1,6 @@
 //! What is known of a gamepad, and what it holds.
 
-use crate::devices::{self, UsbId};
+use crate::devices;
 use crate::mapping::guid::crc16;
 use crate::mapping::{Mapping, Output};
 use crate::pads::{AXES, BUTTONS, Pad};
@@ -95,19 +95,20 @@ pub struct Info {
 
 impl Info {
     /// One that is read by a mapping, which says what it has.
-    pub(crate) fn mapped(name: &str, id: UsbId, version: u16, guid: Guid, mapping: &Mapping) -> Info {
+    pub(crate) fn mapped(name: &str, guid: Guid, mapping: &Mapping) -> Info {
         let has = |wanted: &dyn Fn(&Output) -> bool| mapping.binds.iter().any(|(output, _)| wanted(output));
-        let pad_type = devices::pad_type(id, Some(name), true);
+        let id = guid.info();
+        let pad_type = mapping.pad_type.unwrap_or_else(|| devices::pad_type((id.vendor, id.product), Some(name), true));
         Info {
-            name: name.into(),
+            name: mapping.name.as_deref().unwrap_or(name).into(),
             pad_type,
-            vendor: id.0,
-            product: id.1,
-            version,
+            vendor: id.vendor,
+            product: id.product,
+            version: id.version,
             guid,
             buttons: BUTTONS.into_iter().filter(|button| has(&|output| *output == Output::Press(*button))).collect(),
             axes: AXES.into_iter().filter(|axis| has(&|output| matches!(output, Output::Move(moved, _) if moved == axis))).collect(),
-            labels: Labels::of(pad_type),
+            labels: mapping.labels.unwrap_or_else(|| Labels::of(pad_type)),
             ..Info::default()
         }
     }
@@ -207,6 +208,10 @@ pub struct Finger {
     pub y: f32,
     pub pressure: f32,
 }
+
+/// The pull of the earth, in m/s².
+#[cfg_attr(not(any(desktop, target_vendor = "apple")), allow(dead_code))]
+pub(crate) const GRAVITY: f32 = 9.806_65;
 
 /// What feels how a gamepad is moved.
 ///

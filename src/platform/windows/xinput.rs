@@ -153,7 +153,7 @@ impl Controller {
         let mapping = Mapping::find(reader.steam.mappings.iter(), guid).or(XINPUT.first())?;
         // (Where its axes rest is known. The third and the last are the triggers.)
         let numbered = Numbered::new(mapping, [6, BUTTONS.len(), 1], &[0, 0, LOW, 0, 0, LOW]);
-        let info = Info::mapped(&devices::full_name(id, "", &name), id, version, guid, mapping);
+        let info = Info::mapped(&devices::full_name(id, "", &name), guid, mapping);
         Some(Controller { xinput, slot, id, info, numbered, labels: Labels::of(&reader.steam), packet: 0 })
     }
 

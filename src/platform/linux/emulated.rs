@@ -44,7 +44,7 @@ fn endpoint(address: u8, kind: TransferType) -> [u8; 7] {
 }
 
 /// A gamepad's report descriptor, with one input report of this number and so many bytes.
-fn reports(number: u8, length: u8) -> Vec<u8> {
+pub fn reports(number: u8, length: u8) -> Vec<u8> {
     vec![5, 1, 9, 5, 0xa1, 1, 0x15, 0, 0x26, 0xff, 0, 0x75, 8, 0x95, length, 0x85, number, 9, 0x30, 0x81, 2, 0xc0]
 }
 
@@ -238,7 +238,7 @@ impl Device {
     }
 }
 
-fn soon<T>(what: &str, mut there: impl FnMut() -> Option<T>) -> T {
+pub fn soon<T>(what: &str, mut there: impl FnMut() -> Option<T>) -> T {
     let until = Instant::now() + SOON;
     loop {
         if let Some(there) = there() {
@@ -435,15 +435,20 @@ fn a_hid_controller_over_usb() {
 }
 
 /// A controller of Bluetooth's, till it is dropped.
-struct Paired(Arc<File>);
+pub struct Paired(Arc<File>);
 
 impl Paired {
     /// One whose feature reports are these, by their numbers, just as it hands them over.
-    fn new((vendor, product): UsbId, name: &str, descriptor: &[u8], features: Vec<(u8, Vec<u8>)>) -> Paired {
+    pub fn new(id: UsbId, name: &str, descriptor: &[u8], features: Vec<(u8, Vec<u8>)>) -> Paired {
+        Self::on(5, id, name, descriptor, features)
+    }
+
+    /// The same on any bus.
+    pub fn on(bus: u16, (vendor, product): UsbId, name: &str, descriptor: &[u8], features: Vec<(u8, Vec<u8>)>) -> Paired {
         let file = Arc::new(File::options().read(true).write(true).open("/dev/uhid").unwrap());
         let field = |text: &str, length: usize| text.bytes().chain(std::iter::repeat(0)).take(length).collect::<Vec<_>>();
         let words = [u32::from(vendor), product.into(), 0x100, 0].map(u32::to_ne_bytes).concat();
-        let lengths = [descriptor.len() as u16, 5].map(u16::to_ne_bytes).concat();
+        let lengths = [descriptor.len() as u16, bus].map(u16::to_ne_bytes).concat();
         Self::tell(&file, 11, &[field(name, 128), field("", 64), field("aa:bb:cc:dd:ee:ff", 64), lengths, words, descriptor.to_vec()].concat());
         let kernel = file.clone();
         std::thread::spawn(move || {
@@ -469,7 +474,7 @@ impl Paired {
         let _ = kernel.write_all(&[&kind.to_ne_bytes(), said].concat());
     }
 
-    fn says(&self, report: &[u8]) {
+    pub fn says(&self, report: &[u8]) {
         Self::tell(&self.0, 12, &[&(report.len() as u16).to_ne_bytes(), report].concat());
     }
 }

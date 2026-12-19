@@ -51,11 +51,11 @@ fn watch(reader: Arc<Reader>) -> io::Result<()> {
     let what = inotify::WatchFlags::CREATE | inotify::WatchFlags::ATTRIB | inotify::WatchFlags::DELETE;
     inotify::add_watch(&changes, "/dev", what)?;
     std::thread::Builder::new().name("anypad devices".into()).spawn(move || {
-        let mut here = [HashSet::new(), HashSet::new()];
+        let (mut here, mut joysticks) = ([HashSet::new(), HashSet::new()], evdev::Joysticks::default());
         while reader.wanted() {
             // (This folder is there only while there is something in it. Watching it again changes nothing.)
             let _ = inotify::add_watch(&changes, "/dev/input", what);
-            look(&reader, &mut here);
+            look(&reader, &mut here, &mut joysticks);
             loop {
                 match ready([PollFd::new(&changes, PollFlags::IN)], LOOKS).map(|[ready]| ready) {
                     Ok(true) => break,
@@ -74,9 +74,9 @@ fn watch(reader: Arc<Reader>) -> io::Result<()> {
 
 /// Hand `reader` the devices that aren't `here` yet. (The second is its node's own number, which tells it from one that
 /// had its name before.)
-fn look(reader: &Reader, [hid, joysticks]: &mut [HashSet<Node>; 2]) {
+fn look(reader: &Reader, [hid, events]: &mut [HashSet<Node>; 2], joysticks: &mut evdev::Joysticks) {
     // (The HID node of a controller comes after its joystick's. So of every joystick there is now, it is there too.)
-    let nodes = new_nodes("/dev/input", b"event", joysticks);
+    let nodes = new_nodes("/dev/input", b"event", events);
     if !nodes.is_empty() {
         std::thread::sleep(SETTLES);
     }
@@ -92,8 +92,8 @@ fn look(reader: &Reader, [hid, joysticks]: &mut [HashSet<Node>; 2]) {
         hid.insert(node);
     }
     // (After the HID devices, so it is known which of these are read there.)
-    let closed = evdev::attach(reader, nodes.iter().map(|(name, _)| name.clone()).collect());
-    joysticks.extend(nodes.into_iter().filter(|(name, _)| !closed.contains(name)));
+    let again = joysticks.attach(reader, nodes.iter().map(|(name, _)| name.clone()).collect());
+    events.extend(nodes.into_iter().filter(|(name, _)| !again.contains(name)));
 }
 
 /// A node by its name, and by the number of its own it has.
@@ -167,11 +167,16 @@ impl Ringer {
 
     /// Wait till there is something to read, or it rings, for so long at most. Whether there is.
     fn wait(&self, of: &impl AsFd, wait: Duration) -> io::Result<bool> {
-        let [is_ready, rings] = ready([PollFd::new(of, PollFlags::IN), PollFd::new(&self.0, PollFlags::IN)], wait)?;
+        self.wait_for_two([of, of], wait).map(|[is_ready, _]| is_ready)
+    }
+
+    /// The same, for either of two.
+    fn wait_for_two(&self, [one, other]: [&impl AsFd; 2], wait: Duration) -> io::Result<[bool; 2]> {
+        let [one, other, rings] = ready([PollFd::new(one, PollFlags::IN), PollFd::new(other, PollFlags::IN), PollFd::new(&self.0, PollFlags::IN)], wait)?;
         if rings {
             rustix::io::read(&self.0, &mut [0; 8])?;
         }
-        Ok(is_ready)
+        Ok([one, other])
     }
 
     fn bell(&self) -> Bell {

@@ -159,12 +159,11 @@ impl Reading {
         guid.0[14..].copy_from_slice(&marks(&axes).to_le_bytes());
 
         let older = if version <= 28 { ANDROID_TO_28 } else { &[] };
-        let automatic = || automatic(device.id, buttons, marks(&axes), version).map(|binds| Mapping { id: guid, crc: None, binds: binds.into() });
+        let automatic = || automatic(device.id, buttons, marks(&axes), version).map(|binds| Mapping::made(guid, binds));
         let mapping = Mapping::find(own.iter().chain(older).chain(ANDROID), guid).cloned().or_else(automatic)?;
         let numbered = Numbered::new(&mapping, [axes.len(), count, 0], &Numbered::rests(device.id, axes.len())).unasked();
-        // (SDL has nothing to say of one without a product by its id.)
-        let id = if vendor == 0 || product == 0 { (guid.info().vendor, guid.info().product) } else { device.id };
-        let info = Info::mapped(&name, id, 0, guid, &mapping);
+        // (Its id has what it has in its version's place.)
+        let info = Info { version: 0, ..Info::mapped(&name, guid, &mapping) };
         Some((Reading { numbered, axes, hat, dpad: [false; 4] }, info))
     }
 

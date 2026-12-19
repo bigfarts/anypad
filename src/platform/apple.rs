@@ -193,7 +193,8 @@ impl Layout {
 
     /// What the controller is.
     pub fn info(&self) -> Info {
-        Info::mapped(&self.name, self.id, 0, self.guid, &self.mapping)
+        // (Its id has no version.)
+        Info { version: 0, ..Info::mapped(&self.name, self.guid, &self.mapping) }
     }
 
     pub fn numbered(&self) -> Numbered {
@@ -292,7 +293,7 @@ fn mapping(id: Guid, model: Model, category: Option<&str>, axes: &[String], butt
         });
         first(&mut binds, output, number);
     }
-    Mapping { id, crc: None, binds: binds.into() }
+    Mapping::made(id, binds)
 }
 
 /// Have a button give this, if nothing does yet.

@@ -2,10 +2,8 @@
 
 use crate::Button;
 #[cfg(target_os = "macos")]
-use crate::devices::{PadType, UsbId};
-#[cfg(target_os = "macos")]
-use crate::gamepad::{Connection, Info, Label, Light};
-use crate::gamepad::{Battery, Finger, Power, Sensed, Sensor};
+use crate::devices::UsbId;
+use crate::gamepad::{Battery, Connection, Finger, Info, Label, Light, Power, Sensed, Sensor};
 #[cfg(target_os = "macos")]
 use crate::mapping::guid::Guid;
 use crate::mapping::guid::crc16;
@@ -229,18 +227,7 @@ pub struct About {
 #[cfg(target_os = "macos")]
 impl About {
     pub fn of(info: &Info) -> About {
-        About { guid: info.guid, id: (info.vendor, info.product), pad_type: type_name(info.pad_type), name: info.name.clone() }
-    }
-}
-
-/// SDL's word for a type.
-#[cfg(target_os = "macos")]
-pub fn type_name(pad_type: PadType) -> String {
-    match pad_type {
-        PadType::JoyConLeft => "joyconleft".into(),
-        PadType::JoyConRight => "joyconright".into(),
-        PadType::JoyConPair => "joyconpair".into(),
-        _ => format!("{pad_type:?}").to_lowercase(),
+        About { guid: info.guid, id: (info.vendor, info.product), pad_type: info.pad_type.name().into(), name: info.name.clone() }
     }
 }
 
@@ -253,7 +240,6 @@ pub struct Oracle {
 
 impl Oracle {
     /// The one whose path is given, for a system's own devices.
-    #[cfg(any(windows, target_os = "macos"))]
     pub fn given() -> Oracle {
         Oracle::new(&mut Command::new(std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program with SDL")))
     }
@@ -296,7 +282,6 @@ impl Oracle {
 }
 
 /// All that SDL says a gamepad is, as it says it (tools/against-sdl/state.h).
-#[cfg(target_os = "macos")]
 pub fn in_words(info: &Info) -> String {
     let bit = |has: bool| if has { '1' } else { '0' };
     let can = [info.rumble, info.trigger_rumble, info.light == Light::White, info.light == Light::Color, info.player_light].map(bit);
@@ -322,7 +307,7 @@ pub fn in_words(info: &Info) -> String {
     });
     [
         info.name.clone(),
-        type_name(info.pad_type),
+        info.pad_type.name().into(),
         format!("{:x}\t{:x}\t{:x}\t{:x}", info.vendor, info.product, info.version, info.firmware),
         info.guid.0.iter().map(|byte| format!("{byte:02x}")).collect(),
         info.serial.clone().unwrap_or_default(),

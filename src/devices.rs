@@ -72,6 +72,33 @@ pub enum PadType {
     GameCube,
 }
 
+impl PadType {
+    /// What SDL calls each, but for those it doesn't know the type of.
+    const NAMES: [(&str, PadType); 11] = [
+        ("standard", PadType::Standard),
+        ("xbox360", PadType::Xbox360),
+        ("xboxone", PadType::XboxOne),
+        ("ps3", PadType::Ps3),
+        ("ps4", PadType::Ps4),
+        ("ps5", PadType::Ps5),
+        ("switchpro", PadType::SwitchPro),
+        ("joyconleft", PadType::JoyConLeft),
+        ("joyconright", PadType::JoyConRight),
+        ("joyconpair", PadType::JoyConPair),
+        ("gamecube", PadType::GameCube),
+    ];
+
+    /// The one SDL calls so.
+    pub(crate) fn parse(name: &str) -> Option<PadType> {
+        Self::NAMES.into_iter().find(|(of, _)| of.eq_ignore_ascii_case(name)).map(|(_, pad_type)| pad_type)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn name(self) -> &'static str {
+        Self::NAMES.into_iter().find(|(_, of)| *of == self).map(|(name, _)| name).unwrap()
+    }
+}
+
 fn known(id: UsbId) -> Option<&'static (UsbId, Kind, Option<&'static str>)> {
     let at = CONTROLLERS.binary_search_by_key(&id, |(id, ..)| *id).ok()?;
     Some(&CONTROLLERS[at])

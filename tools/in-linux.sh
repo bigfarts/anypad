@@ -22,7 +22,7 @@ load() {
     [ -e "$work/root/modules/$1.ko" ] && return 0
     gzip -dc "$modules/$file" > "$work/root/modules/$1.ko"; echo "$1" >> "$work/order"
 }
-for module in usbcore vhci-hcd usbhid hid-generic hid-microsoft hid-steam uhid uinput evdev joydev; do load $module; done
+for module in usbcore vhci-hcd usbhid hid-generic hid-microsoft hid-steam hid-playstation uhid uinput evdev joydev; do load $module; done
 {
     echo '#!/busybox sh'
     echo '/busybox mount -t proc none /proc; /busybox mount -t sysfs none /sys; /busybox mount -t devtmpfs none /dev'

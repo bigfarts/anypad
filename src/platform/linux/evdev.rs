@@ -1,11 +1,12 @@
 //! What Linux's own drivers make of the controllers they know, and of every joystick: `/dev/input/event*`. Each has
-//! keys and axes with codes for what they are, which are numbered here as they are for the mappings.
+//! keys and axes with codes for what they are, which are numbered here as they are for the mappings. What feels how a
+//! controller is moved is a device of its own, which has the same serial number.
 
 #[cfg(test)]
 mod against_sdl;
 
 use super::mappings::EVDEV;
-use super::{Ask, Ringer};
+use super::{Ask as Control, Ringer};
 use crate::devices::{self, UsbId};
 use crate::drivers::roster::Twins;
 use crate::mapping::guid::Guid;
@@ -13,28 +14,39 @@ use crate::devices::ids::*;
 use crate::mapping::{DOWN, Input, LEFT, Mapping, Output, RIGHT, Span, UP};
 use crate::mapping::numbered::{HIGH, LOW, Numbered};
 use crate::drivers::hid::LONGEST;
-use crate::drivers::reader::{Asked, Line, News, Reader};
+use crate::drivers::reader::{Asked, Bell, Line, News, Reader};
 use crate::drivers::steam::Labels;
-use crate::gamepad::Info;
+use crate::gamepad::{Ask, GRAVITY, Info, Sensed, Sensor, SensorInfo};
 use crate::{Axis, Button};
 use rustix::fs::{major, minor};
 use rustix::io::Errno;
 use rustix::ioctl::{Direction, ioctl};
 use std::ffi::{OsStr, OsString, c_ulong};
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 // Kinds of events.
 const SYN: u16 = 0;
 const KEY: u16 = 1;
 const ABS: u16 = 3;
+const MSC: u16 = 4;
+const FF: u16 = 0x15;
 
 // What ends a packet, and what says some were lost.
 const REPORT: u16 = 0;
 const DROPPED: u16 = 3;
+
+/// What has the time by a device's own clock, in microseconds.
+const TIMESTAMP: u16 = 5;
+
+// What a device's motors may do: shake it with two of them, or in a wave.
+const RUMBLE: u16 = 0x50;
+const PERIODIC: u16 = 0x51;
+const SINE: u16 = 0x5a;
 
 /// An event: when, which takes as long as the system's own words are, its kind, its code and its value.
 const WHEN: usize = 2 * size_of::<c_ulong>();
@@ -82,32 +94,59 @@ const HAPPY: u16 = 0x2c0;
 /// Beyond the last key.
 const KEYS_END: u16 = 0x2ff;
 
-/// Hand `reader` the joysticks among these nodes of `/dev/input`, in the order their system has them. Those that can't
-/// be opened yet are returned.
-pub(super) fn attach(reader: &Reader, names: Vec<OsString>) -> Vec<OsString> {
-    let (mut found, mut closed) = (Vec::new(), Vec::new());
-    for name in names {
-        let path = Path::new("/dev/input").join(&name);
-        let device = match File::open(&path) {
-            Ok(device) => device,
-            Err(_) => {
-                closed.push(name);
+/// The joysticks that are read, and what each is still missing.
+#[derive(Default)]
+pub(super) struct Joysticks(Vec<Unfelt>);
+
+/// One whose sensors haven't been found, if it has any.
+struct Unfelt {
+    serial: String,
+    thread: Sender<Senses>,
+    bell: Bell,
+}
+
+impl Joysticks {
+    /// Hand `reader` the joysticks among these nodes of `/dev/input`, in the order their system has them, and those that
+    /// are there what feels how they are moved. The nodes that can't be opened yet are returned, and sensors of what isn't
+    /// there.
+    pub fn attach(&mut self, reader: &Reader, names: Vec<OsString>) -> Vec<OsString> {
+        let (mut found, mut sensors, mut again) = (Vec::new(), Vec::new(), Vec::new());
+        for name in names {
+            let path = Path::new("/dev/input").join(&name);
+            let Ok(device) = File::open(&path) else {
+                again.push(name);
                 continue;
+            };
+            let what = said_by_udev(&device).map_or_else(|| Kind::of(&device), Ok).and_then(|kind| {
+                match kind {
+                    Kind::Joystick => found.push((About::of(&device, &name)?, path.clone())),
+                    Kind::Sensors => sensors.extend(Senses::of(&device, path.clone())?.map(|(serial, senses)| (name, serial, senses))),
+                    Kind::Other => {}
+                }
+                Ok(())
+            });
+            if let Err(why) = what {
+                log::debug!("gamepad: {}: {why}", path.display());
             }
-        };
-        match About::of(&device, &name) {
-            Ok(Some(about)) => found.push((about, device)),
-            Ok(None) => {}
-            Err(why) => log::debug!("gamepad: {}: {why}", path.display()),
         }
-    }
-    found.sort_by_key(|(about, _)| about.place);
-    for (about, device) in found {
-        if let Err(why) = about.attach(reader, device) {
-            log::warn!("gamepad: {}: {why}", about.name);
+        found.sort_by_key(|(about, _)| about.place);
+        for (about, path) in found {
+            let senses = sensors.iter().position(|(_, serial, _)| *serial == about.serial).map(|at| sensors.remove(at).2);
+            match about.attach(reader, &path, senses) {
+                Ok(unfelt) => self.0.extend(unfelt),
+                Err(why) => log::warn!("gamepad: {}: {why}", about.name),
+            }
         }
+        for (name, serial, senses) in sensors {
+            let of = self.0.iter().position(|unfelt| unfelt.serial == serial).map(|at| self.0.remove(at));
+            // (What is there no more doesn't take it.)
+            match of.map(|unfelt| (unfelt.thread.send(senses), unfelt.bell)) {
+                Some((Ok(()), bell)) => bell(),
+                _ => again.push(name),
+            }
+        }
+        again
     }
-    closed
 }
 
 /// What a joystick is.
@@ -123,21 +162,16 @@ struct About {
     place: (u8, u32),
     /// The kernel's driver for it, if it says so.
     driver: Option<OsString>,
+    /// The controller's own, which its sensors have too.
+    serial: String,
+    /// What udev says it is.
+    udev_serial: Option<String>,
 }
 
 impl About {
-    /// Nothing, if it is no joystick.
-    fn of(device: &File, node: &OsStr) -> io::Result<Option<About>> {
-        if !said_by_udev(device).map_or_else(|| is_joystick(device), Ok)? {
-            return Ok(None);
-        }
-        let mut id = [0; 8];
-        ask(device, 0x02, &mut id)?;
-        let [bus, vendor, product, version] = std::array::from_fn(|at| u16::from_ne_bytes([id[at * 2], id[at * 2 + 1]]));
-        let mut name = [0; 128];
-        ask(device, 0x06, &mut name)?;
-        let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
-        let name = String::from_utf8_lossy(name).into_owned();
+    fn of(device: &File, node: &OsStr) -> io::Result<About> {
+        let [bus, vendor, product, version] = id(device)?;
+        let name = text(device, 0x06)?;
         let slot = if (vendor, product) == (VENDOR_VALVE, PRODUCT_STEAM_VIRTUAL_GAMEPAD) {
             name.split_once("pad ").and_then(|(_, rest)| leading_number(rest))
         } else {
@@ -153,11 +187,17 @@ impl About {
             _ => (2, leading_number(node.trim_start_matches(char::is_alphabetic)).unwrap_or(u32::MAX)),
         };
         let driver = fs::read_link(here.join("device/driver")).ok().and_then(|driver| driver.file_name().map(OsStr::to_os_string));
-        Ok(Some(About { bus, id: (vendor, product), version, name, slot, place, driver }))
+        let (serial, udev_serial) = (serial(device), udev(device).and_then(|about| about.says("ID_SERIAL_SHORT")));
+        Ok(About { bus, id: (vendor, product), version, name, slot, place, driver, serial, udev_serial })
     }
 
-    /// Have it read, if it is a gamepad.
-    fn attach(&self, reader: &Reader, device: File) -> io::Result<()> {
+    /// Have it read, if it is a gamepad. If it may have sensors and they aren't there yet, that is returned.
+    fn attach(&self, reader: &Reader, path: &Path, senses: Option<Senses>) -> io::Result<Option<Unfelt>> {
+        // (To shake it, it has to be written to.)
+        let (device, writes) = match File::options().read(true).write(true).open(path) {
+            Ok(device) => (device, true),
+            Err(_) => (File::open(path)?, false),
+        };
         let name = &*devices::full_name(self.id, "", &self.name);
         log::debug!("gamepad: a joystick: {name}, {:04x}:{:04x}", self.id.0, self.id.1);
         let keys = Bits::of(&device, KEY)?;
@@ -169,14 +209,15 @@ impl About {
             _ => self.version,
         };
         if reader.leaves(self.id, version, name) {
-            return Ok(());
+            return Ok(None);
         }
-        let joystick = Joystick::new(device, &keys)?;
+        let mut joystick = Joystick::new(device, &keys)?;
+        joystick.motors = if writes { Motors::of(&joystick.device) } else { None };
         let guid = Guid::new(self.bus, (self.id.0, self.id.1, version), None, Some(&self.name), 0, 0);
         let automatic = || joystick.mapping(self.id.0, self.driver.as_deref() == Some(OsStr::new("xpad")));
         let Some(mapping) = Mapping::find(reader.steam.mappings.iter().chain(EVDEV), guid).cloned().or_else(automatic) else {
             log::debug!("gamepad: {name} has no mapping: {guid:02x?}");
-            return Ok(());
+            return Ok(None);
         };
         let axes = joystick.axes.len();
         let counts = [axes, joystick.keys.len(), joystick.hats.len()];
@@ -184,16 +225,20 @@ impl About {
         let line = reader.line();
         // (The program `xow` reads a controller over raw USB, and this is what it makes of it.)
         let is_xows = self.id == (VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_S) && version == 0 && self.name == "Xbox One S Controller";
-        let info = Info::mapped(name, self.id, version, guid, &mapping);
-        line.tell(0, News::BySystem { info: info.into(), twins: if is_xows { Twins::None } else { Twins::OfId(self.id) } });
-        let (labels, slot, ringer) = (Labels::of(&reader.steam), self.slot, Ringer::new()?);
+        let mut info = Info { rumble: joystick.motors.is_some(), serial: self.udev_serial.clone(), ..Info::mapped(name, guid, &mapping) };
+        info.sensors = senses.as_ref().map(Senses::info).unwrap_or_default();
+        line.tell(0, News::BySystem { info: info.clone().into(), twins: if is_xows { Twins::None } else { Twins::OfId(self.id) } });
+        let (mut labels, slot, ringer) = (Labels::of(&reader.steam), self.slot, Ringer::new()?);
         line.ring_with(ringer.bell());
+        let (thread, comes) = channel();
+        let unfelt = (senses.is_none() && !self.serial.is_empty()).then(|| Unfelt { serial: self.serial.clone(), thread, bell: ringer.bell() });
+        joystick.senses = senses;
         line.thread(move |line| {
-            if let Err(why) = joystick.read(numbered, &line, &ringer, labels, slot) {
+            if let Err(why) = joystick.read(numbered, info, &line, &ringer, &comes, || labels.now(|| slot)) {
                 log::debug!("gamepad: a joystick is gone: {why}");
             }
         });
-        Ok(())
+        Ok(unfelt)
     }
 }
 
@@ -204,7 +249,25 @@ fn leading_number(text: &str) -> Option<u32> {
 /// Ask a device for something, whose number is this: `EVIOCG...`.
 fn ask(device: &File, number: u8, place: &mut [u8]) -> rustix::io::Result<usize> {
     // SAFETY: what an event device's node takes.
-    unsafe { ioctl(device, Ask { direction: Direction::Read, group: b'E', number, place }) }
+    unsafe { ioctl(device, Control { direction: Direction::Read, group: b'E', number, place }) }
+}
+
+/// Its bus, vendor, product and version.
+fn id(device: &File) -> rustix::io::Result<[u16; 4]> {
+    let mut id = [0; 8];
+    ask(device, 0x02, &mut id)?;
+    Ok(std::array::from_fn(|at| u16::from_ne_bytes([id[at * 2], id[at * 2 + 1]])))
+}
+
+fn text(device: &File, number: u8) -> rustix::io::Result<String> {
+    let mut text = [0; 128];
+    ask(device, number, &mut text)?;
+    Ok(String::from_utf8_lossy(text.split(|byte| *byte == 0).next().unwrap_or_default()).into_owned())
+}
+
+/// What tells it from any other, or nothing if its driver doesn't say.
+fn serial(device: &File) -> String {
+    text(device, 0x08).unwrap_or_default()
 }
 
 /// The codes a device has of a kind, or other facts about it: a bit for each.
@@ -237,29 +300,64 @@ impl Bits {
     }
 }
 
-/// Whether a device is a joystick by what udev has written down of it, if it has.
-fn said_by_udev(device: &File) -> Option<bool> {
+/// What udev has written down of a device.
+struct Udev(String);
+
+fn udev(device: &File) -> Option<Udev> {
     let node = device.metadata().ok()?.rdev();
-    let about = fs::read_to_string(format!("/run/udev/data/c{}:{}", major(node), minor(node))).ok()?;
-    let says = |what: &str| about.lines().find_map(|line| line.strip_prefix("E:")?.strip_prefix(what)?.strip_prefix('='));
-    let is = |what: &str| says(what) == Some("1");
-    if is("ID_INPUT_JOYSTICK") {
-        Some(true)
-    } else if ["ACCELEROMETER", "MOUSE", "TOUCHSCREEN", "KEY", "KEYBOARD"].iter().any(|kind| is(&format!("ID_INPUT_{kind}"))) {
-        Some(false)
-    } else {
-        says("ID_CLASS").map(|class| class == "joystick")
+    fs::read_to_string(format!("/run/udev/data/c{}:{}", major(node), minor(node))).ok().map(Udev)
+}
+
+impl Udev {
+    fn says(&self, what: &str) -> Option<String> {
+        self.0.lines().find_map(|line| line.strip_prefix("E:")?.strip_prefix(what)?.strip_prefix('=')).map(str::to_string)
     }
 }
 
-/// Whether a device is a joystick by what it has.
-fn is_joystick(device: &File) -> io::Result<bool> {
-    let [kinds, keys, axes] = [Bits::of(device, 0)?, Bits::of(device, KEY)?, Bits::of(device, ABS)?];
-    // (A pointing stick, three kinds of touchpads, and something that measures how it is held.)
-    let is_other = Bits::asked(device, 0x09).is_ok_and(|facts| facts.has_any(&[2, 3, 4, 5, 6]));
-    let is_sensor = !kinds.has(KEY) && (axes.has_all(&[X, Y, Z]) || axes.has_all(&[RX, RY, RZ]));
-    let is_one = keys.has_any(&[TRIGGER, SOUTH, NUMBER_1]) || axes.has_any(&[RX, RY, RZ, THROTTLE, RUDDER, WHEEL, GAS, BRAKE]);
-    Ok(kinds.has(ABS) && axes.has_all(&[X, Y]) && is_one && !is_other && !is_sensor)
+/// What a device is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Joystick,
+    /// What feels how something is moved.
+    Sensors,
+    Other,
+}
+
+/// What a device is by udev, if that says it.
+fn said_by_udev(device: &File) -> Option<Kind> {
+    let about = udev(device)?;
+    let is = |what: &str| about.says(what).as_deref() == Some("1");
+    if is("ID_INPUT_JOYSTICK") {
+        Some(Kind::Joystick)
+    } else if is("ID_INPUT_ACCELEROMETER") {
+        Some(Kind::Sensors)
+    } else if ["MOUSE", "TOUCHSCREEN", "KEY", "KEYBOARD"].iter().any(|kind| is(&format!("ID_INPUT_{kind}"))) {
+        Some(Kind::Other)
+    } else {
+        about.says("ID_CLASS").map(|class| if class == "joystick" { Kind::Joystick } else { Kind::Other })
+    }
+}
+
+impl Kind {
+    /// What a device is by what it has.
+    fn of(device: &File) -> io::Result<Kind> {
+        let [kinds, keys, axes] = [Bits::of(device, 0)?, Bits::of(device, KEY)?, Bits::of(device, ABS)?];
+        let facts = Bits::asked(device, 0x09).ok();
+        let is = |facts_of: &[u16]| facts.as_ref().is_some_and(|facts| facts.has_any(facts_of));
+        let is_one = keys.has_any(&[TRIGGER, SOUTH, NUMBER_1]) || axes.has_any(&[RX, RY, RZ, THROTTLE, RUDDER, WHEEL, GAS, BRAKE]);
+        // (A pointing stick and three kinds of touchpads say so, and so may what measures how it is held.)
+        Ok(if is(&[6]) {
+            Kind::Sensors
+        } else if is(&[2, 3, 4, 5]) || !kinds.has(ABS) {
+            Kind::Other
+        } else if !kinds.has(KEY) && (axes.has_all(&[X, Y, Z]) || axes.has_all(&[RX, RY, RZ])) {
+            Kind::Sensors
+        } else if axes.has_all(&[X, Y]) && is_one {
+            Kind::Joystick
+        } else {
+            Kind::Other
+        })
+    }
 }
 
 /// What a device says of an axis.
@@ -336,6 +434,8 @@ struct Joystick {
     keys: Vec<u16>,
     axes: Vec<(u16, Range)>,
     hats: Vec<Hat>,
+    motors: Option<Motors>,
+    senses: Option<Senses>,
 }
 
 impl Joystick {
@@ -346,7 +446,7 @@ impl Joystick {
         let is_hats = |code: u16| hats.iter().any(|hat| hat.code == code & !1);
         let axes = (0..AXES_END).filter(|code| has.has(*code) && !is_hats(*code));
         let axes = axes.filter_map(|code| Some((code, Range::of(&device, code).ok()?))).collect();
-        Ok(Joystick { device, keys, axes, hats })
+        Ok(Joystick { device, keys, axes, hats, motors: None, senses: None })
     }
 
     /// Where everything is by its codes, for one that isn't known. It has to say it is a gamepad.
@@ -424,46 +524,56 @@ impl Joystick {
         let presses = presses.into_iter().map(|(button, input)| (Output::Press(button), input));
         let moves = moves.into_iter().map(|(axis, span, input)| (Output::Move(axis, span), input));
         let binds: Vec<_> = presses.chain(moves).filter_map(|(output, input)| Some((output, input?))).collect();
-        Some(Mapping { id: Guid::default(), crc: None, binds: binds.into() })
+        Some(Mapping::made(Guid::default(), binds))
     }
 
-    /// Read it till it is gone, or not wanted.
-    fn read(mut self, mut numbered: Numbered, line: &Line, ringer: &Ringer, mut labels: Labels, slot: Option<u32>) -> io::Result<()> {
-        numbered.by_label = labels.now(|| slot);
+    /// Read it till it is gone, or not wanted. Its sensors may come later.
+    fn read(mut self, mut numbered: Numbered, mut info: Info, line: &Line, ringer: &Ringer, comes: &Receiver<Senses>, mut by_label: impl FnMut() -> bool) -> io::Result<()> {
+        numbered.by_label = by_label();
         self.ask_all(&mut numbered)?;
         let mut held = numbered.pad();
         line.tell(0, News::Holds(held));
-        let (mut lost, mut events, mut asked) = (false, [0; EVENT * 64], Asked::default());
+        let (mut lost, mut asked, mut feels) = (false, Asked::default(), false);
         while line.wanted() {
-            while asked.next(line, Instant::now()).is_some() {}
-            if !ringer.wait(&self.device, LONGEST)? {
+            while let Some((_, what)) = asked.next(line, Instant::now()) {
+                match what {
+                    Ask::Rumble(strengths, _) => {
+                        if let Some(Err(why)) = self.motors.as_mut().map(|motors| motors.shake(&mut self.device, strengths)) {
+                            log::debug!("gamepad: shaking {}: {why}", info.name);
+                        }
+                    }
+                    Ask::Sensors(wanted) => feels = wanted,
+                    Ask::Player(_) | Ask::RumbleTriggers(..) | Ask::Light(_) | Ask::Send(_) => {}
+                }
+            }
+            if let Ok(senses) = comes.try_recv() {
+                info.sensors = senses.info();
+                self.senses = Some(senses);
+                line.tell(0, News::Is(info.clone().into()));
+            }
+            let sensors = self.senses.as_mut().and_then(|senses| senses.opened(feels));
+            let wait = asked.due().map_or(LONGEST, |due| due.saturating_duration_since(Instant::now()).min(LONGEST));
+            // (Where there are no sensors, it is looked at twice.)
+            let [says, has_felt] = ringer.wait_for_two([&self.device, sensors.unwrap_or(&self.device)], wait)?;
+            if has_felt && feels && let Some(senses) = &mut self.senses {
+                senses.read(line)?;
+            }
+            if !says {
                 continue;
             }
-            numbered.by_label = labels.now(|| slot);
-            let length = self.device.read(&mut events)?;
-            for event in events[..length].as_chunks::<EVENT>().0 {
-                let word = |at: usize| u16::from_ne_bytes([event[WHEN + at], event[WHEN + at + 1]]);
-                let at = i32::from_ne_bytes(std::array::from_fn(|byte| event[WHEN + 4 + byte]));
-                match (word(0), word(2)) {
-                    (SYN, DROPPED) => lost = true,
-                    (SYN, REPORT) => {
-                        let asks = std::mem::take(&mut lost);
-                        if asks {
-                            self.ask_all(&mut numbered)?;
-                        }
+            numbered.by_label = by_label();
+            for what in events(&mut self.device, &mut lost)? {
+                match what {
+                    Said::Is(KEY, code, at) => self.press(&mut numbered, code, at != 0),
+                    Said::Is(ABS, code, at) => self.turn(&mut numbered, code, at),
+                    Said::Is(..) => {}
+                    Said::Lost => self.ask_all(&mut numbered)?,
+                    Said::All => {
                         if held != numbered.pad() {
                             held = numbered.pad();
                             line.tell(0, News::Holds(held));
                         }
-                        // (The others read at once are from before it was asked.)
-                        if asks {
-                            break;
-                        }
                     }
-                    _ if lost => {}
-                    (KEY, code) => self.press(&mut numbered, code, at != 0),
-                    (ABS, code) => self.turn(&mut numbered, code, at),
-                    _ => {}
                 }
             }
         }
@@ -502,5 +612,185 @@ impl Joystick {
         } else if let Some(number) = self.axes.iter().position(|(axis, _)| *axis == code) {
             numbered.axis(number, self.axes[number].1.place(at));
         }
+    }
+}
+
+/// What a device says.
+enum Said {
+    /// Something of a kind, with its code and its value.
+    Is(u16, u16, i32),
+    /// There was more than it keeps, and what it is like now has to be asked for.
+    Lost,
+    /// That was all that belongs together.
+    All,
+}
+
+/// Read what there is of what a device says. `lost` is whether some of what comes next belongs to what was lost.
+fn events(device: &mut File, lost: &mut bool) -> io::Result<Vec<Said>> {
+    let (mut events, mut said) = ([0; EVENT * 64], Vec::new());
+    let length = device.read(&mut events)?;
+    for event in events[..length].as_chunks::<EVENT>().0 {
+        let word = |at: usize| u16::from_ne_bytes([event[WHEN + at], event[WHEN + at + 1]]);
+        match (word(0), word(2)) {
+            (SYN, DROPPED) => *lost = true,
+            (SYN, REPORT) if std::mem::take(lost) => {
+                said.extend([Said::Lost, Said::All]);
+                // (The others read at once are from before it is asked.)
+                break;
+            }
+            (SYN, REPORT) => said.push(Said::All),
+            _ if *lost => {}
+            (kind, code) => said.push(Said::Is(kind, code, i32::from_ne_bytes(std::array::from_fn(|byte| event[WHEN + 4 + byte])))),
+        }
+    }
+    Ok(said)
+}
+
+/// What shakes a device.
+#[derive(Clone, Copy, Debug)]
+struct Motors {
+    /// It has no two motors, or doesn't say so, and can be shaken in a wave.
+    wave: bool,
+    /// What its driver calls what is done with them, once it knows of it.
+    effect: i16,
+}
+
+/// What the kernel is told of what to do with motors (`struct ff_effect`).
+const EFFECT: usize = 40 + size_of::<usize>();
+
+impl Motors {
+    fn of(device: &File) -> Option<Motors> {
+        let does = Bits::of(device, FF).ok()?;
+        does.has_any(&[RUMBLE, SINE]).then(|| Motors { wave: !does.has(RUMBLE), effect: -1 })
+    }
+
+    /// Have them go on so strongly: the one for low sounds, and the one for high ones.
+    fn shake(&mut self, device: &mut File, strengths: [u16; 2]) -> io::Result<()> {
+        if self.tell(device, strengths).is_err() {
+            // (It may have forgotten it.)
+            self.effect = -1;
+            self.tell(device, strengths)?;
+        }
+        let mut event = [0; EVENT];
+        event[WHEN..][..2].copy_from_slice(&FF.to_ne_bytes());
+        event[WHEN + 2..][..2].copy_from_slice(&self.effect.to_ne_bytes());
+        event[WHEN + 4..].copy_from_slice(&1i32.to_ne_bytes());
+        device.write_all(&event)
+    }
+
+    /// Say what to do with them, which isn't done yet.
+    fn tell(&mut self, device: &File, [low, high]: [u16; 2]) -> rustix::io::Result<()> {
+        let mut effect = [0; EFFECT];
+        let mut put = |at: usize, words: &[u16]| effect[at..].as_chunks_mut::<2>().0.iter_mut().zip(words).for_each(|(place, word)| *place = word.to_ne_bytes());
+        put(0, &[if self.wave { PERIODIC } else { RUMBLE }, self.effect.cast_unsigned()]);
+        // For as long as can be said.
+        put(10, &[0xffff]);
+        if self.wave {
+            // (How long one wave is, SDL doesn't say either.)
+            put(16, &[SINE, 0, (low / 2 + high / 2) / 2]);
+        } else {
+            put(16, &[low, high]);
+        }
+        // SAFETY: `EVIOCSFF`, whose structure this is. Nothing in it is a pointer.
+        unsafe { ioctl(device, Control { direction: Direction::Write, group: b'E', number: 0x80, place: &mut effect }) }?;
+        self.effect = i16::from_ne_bytes([effect[2], effect[3]]);
+        Ok(())
+    }
+}
+
+/// The device that feels how a controller is moved.
+#[derive(Debug)]
+struct Senses {
+    path: PathBuf,
+    /// It is open while somebody wants to know.
+    device: Option<File>,
+    has: Vec<Sense>,
+    lost: bool,
+    /// What its clock said last, and how many microseconds there were in all.
+    tick: u32,
+    ticks: u64,
+    is_nintendos: bool,
+}
+
+/// One of its sensors.
+#[derive(Debug)]
+struct Sense {
+    sensor: Sensor,
+    /// The code of its first axis. The others follow.
+    first: u16,
+    /// How much one is of each axis.
+    ones: [f32; 3],
+    felt: [f32; 3],
+}
+
+impl Senses {
+    /// And the serial number of what it is in. Nothing, if it doesn't say that, or isn't a controller's.
+    fn of(device: &File, path: PathBuf) -> io::Result<Option<(String, Senses)>> {
+        let ([_, vendor, product, _], serial, axes) = (id(device)?, serial(device), Bits::of(device, ABS)?);
+        let sense = |sensor, first: u16, unit: f32| {
+            let codes: [u16; 3] = std::array::from_fn(|nth| first + nth as u16);
+            let many = codes.map(|code| Range::of(device, code).map_or(0, |range| range.other[2]));
+            (axes.has_all(&codes) && !many.contains(&0)).then(|| Sense { sensor, first, ones: many.map(|many| unit / many as f32), felt: [0.0; 3] })
+        };
+        let has: Vec<_> = [sense(Sensor::Gyroscope, RX, 1f32.to_radians()), sense(Sensor::Accelerometer, X, GRAVITY)].into_iter().flatten().collect();
+        // (A Wii Remote may have three, each for a part of it.)
+        let is_one = !serial.is_empty() && !has.is_empty() && (vendor, product) != (VENDOR_NINTENDO, PRODUCT_NINTENDO_WII_REMOTE);
+        Ok(is_one.then(|| (serial, Senses { path, device: None, has, lost: false, tick: 0, ticks: 0, is_nintendos: vendor == VENDOR_NINTENDO })))
+    }
+
+    fn info(&self) -> Vec<SensorInfo> {
+        self.has.iter().map(|sense| SensorInfo { sensor: sense.sensor, rate: 0.0 }).collect()
+    }
+
+    /// Its device, if that is wanted.
+    fn opened(&mut self, wanted: bool) -> Option<&File> {
+        if !wanted {
+            self.device = None;
+        } else if self.device.is_none() {
+            self.device = File::open(&self.path).inspect_err(|why| log::debug!("gamepad: {}: {why}", self.path.display())).ok();
+            // (It only says what changes from now on.)
+            self.ask_all();
+        }
+        self.device.as_ref()
+    }
+
+    fn ask_all(&mut self) {
+        let Some(device) = &self.device else { return };
+        for sense in &mut self.has {
+            for (code, (felt, one)) in (sense.first..).zip(sense.felt.iter_mut().zip(sense.ones)) {
+                if let Ok(range) = Range::of(device, code) {
+                    *felt = range.at as f32 * one;
+                }
+            }
+        }
+    }
+
+    /// Tell what it has felt.
+    fn read(&mut self, line: &Line) -> io::Result<()> {
+        let Some(device) = &mut self.device else { return Ok(()) };
+        for what in events(device, &mut self.lost)? {
+            match what {
+                Said::Is(ABS, code, at) => {
+                    if let Some(sense) = self.has.iter_mut().find(|sense| (sense.first..sense.first + 3).contains(&code)) {
+                        let axis = usize::from(code - sense.first);
+                        sense.felt[axis] = at as f32 * sense.ones[axis];
+                    }
+                }
+                Said::Is(MSC, TIMESTAMP, tick) => {
+                    let tick = tick.cast_unsigned();
+                    self.ticks += u64::from(tick.wrapping_sub(std::mem::replace(&mut self.tick, tick)));
+                }
+                Said::Is(..) => {}
+                Said::Lost => self.ask_all(),
+                Said::All => {
+                    for Sense { sensor, felt: [x, y, z], .. } in &self.has {
+                        // (Nintendo's driver has them as the console does.)
+                        let felt = if self.is_nintendos { [-y, *z, -x] } else { [*x, *y, *z] };
+                        line.tell(0, News::Sensed(Sensed { sensor: *sensor, felt, at: Duration::from_micros(self.ticks) }));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }

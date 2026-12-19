@@ -41,7 +41,7 @@ const STARTS: Duration = Duration::from_millis(50);
 /// How to read a device just found that turns out to be none of the drivers', if it is a gamepad.
 pub(super) fn otherwise(reader: &Reader, info: &Listed, path: &HSTRING) -> Option<Otherwise<Opened>> {
     let (id, (guid, mapping), path) = (info.id, mapping(reader, info)?, path.clone());
-    let about = Info::mapped(&info.name(), id, 0, guid, &mapping);
+    let about = Info::mapped(&info.name(), guid, &mapping);
     Some(Box::new(move |device: Opened, line: &Line| {
         // (DirectInput opens it for itself.)
         drop(device);

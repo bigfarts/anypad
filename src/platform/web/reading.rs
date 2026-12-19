@@ -155,7 +155,11 @@ impl Reading {
         // (The browser says where all of these are, so one that is held already counts.)
         let rests: &[i32] = if laid_out { &[0, 0, 0, 0, LOW, LOW] } else { &[] };
         let mapping = Mapping::find(own.iter(), about.guid).unwrap_or(&STANDARD[0]);
-        let info = Info::mapped(&about.name, about.id, 0, about.guid, mapping);
+        let mut info = Info::mapped(&about.name, about.guid, mapping);
+        // (SDL says every gamepad it has no mapping for is a "Standard Gamepad".)
+        if std::ptr::eq(mapping, &STANDARD[0]) {
+            info.name.clone_from(&about.name);
+        }
         (Reading { numbered: Numbered::new(mapping, counts, rests), hat, triggers }, info)
     }
 

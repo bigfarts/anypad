@@ -30,7 +30,7 @@ pub(super) fn otherwise(reader: &Reader, device: &IOHIDDevice, info: &Listed) ->
     }
     let (id, mut labels) = (info.id, Labels::of(&reader.steam));
     let serial = (!info.serial.is_empty()).then(|| info.serial.clone());
-    let about = Info { serial, ..Info::mapped(&info.name(), id, info.version, guid, &mapping) };
+    let about = Info { serial, ..Info::mapped(&info.name(), guid, &mapping) };
     Some(Box::new(move |mut device: Opened, line: &Line| {
         line.tell(0, News::BySystem { info: about.into(), twins: Twins::OfId(id) });
         if let Err(why) = read(&mut device, id == NACON_UNLIMITED, &mapping, || labels.now(|| slot), line, id) {
