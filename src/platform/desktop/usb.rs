@@ -2,6 +2,9 @@
 //! its own for them, and Nintendo's GameCube adapter on the others. The Switch 2's controllers have a HID device and,
 //! beside it, an interface that takes [`Commands`].
 
+#[cfg(all(test, target_os = "linux"))]
+mod emulated;
+
 use super::devices::UsbId;
 use super::hid::{Device, Info, Reader};
 use super::ids::*;
@@ -71,13 +74,17 @@ impl Wake for Unpark {
 /// Whether a device is one to open, by what is known of it before.
 fn is_read_here(device: &DeviceInfo) -> bool {
     let id = (device.vendor_id(), device.product_id());
-    if cfg!(target_os = "macos") {
+    if cfg!(not(target_os = "macos")) && id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_GAMECUBE_ADAPTER) {
+        return true;
+    }
+    // (The tests' devices are all read, though they are Linux's.)
+    if cfg!(any(target_os = "macos", test)) {
         // (One of a class of its own has no interfaces there till something opens it.)
         let may_speak = |class| super::devices::pad_type_by_interface(id.0, Some(0), class).is_some();
         device.interfaces().any(|about| may_speak((about.class(), about.subclass(), about.protocol())))
             || (device.class() == 0xff && [(0xff, 93, 1), (0xff, 71, 208)].into_iter().any(may_speak))
     } else {
-        id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_GAMECUBE_ADAPTER)
+        false
     }
 }
 

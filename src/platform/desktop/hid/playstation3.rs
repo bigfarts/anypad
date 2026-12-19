@@ -111,6 +111,7 @@ mod tests {
 
     /// One over USB is asked for its two reports, and sent one; ShanWan's isn't sent any.
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "only macOS has one read this way")]
     fn a_dualshock_3_is_set_going() {
         let script = || Script { features: [(0xf2, vec![0xf2; 17]), (0xf5, vec![0xf5; 8])].into(), ..Script::default() };
         let attach = |product: &str| {

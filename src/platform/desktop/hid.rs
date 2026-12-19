@@ -17,6 +17,8 @@ mod switch2;
 mod xbox360;
 mod xbox_one;
 
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use controller::bench::answer;
 pub(super) use controller::{Device, Key, News, Reader, Sent};
 pub(super) use switch::Half;
 
@@ -186,6 +188,12 @@ fn dpad(pad: &mut Pad, around: u8) {
 /// An address as a serial number.
 fn address(bytes: impl IntoIterator<Item = u8>) -> String {
     bytes.into_iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// An Xbox One controller's hello, and what it answers when it is asked what it is.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn gip_says() -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+    (gip::tests::hello([1, 2]), gip::tests::says_it_is("Windows.Xbox.Input.Gamepad", &[]))
 }
 
 #[cfg(test)]

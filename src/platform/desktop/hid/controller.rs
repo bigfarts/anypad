@@ -256,7 +256,7 @@ pub(super) mod bench {
     }
 
     /// The answer among these to what starts with its pattern.
-    fn answer<'a>(answers: &'a [(String, Vec<u8>)], said: &[u8]) -> Option<&'a Vec<u8>> {
+    pub fn answer<'a>(answers: &'a [(String, Vec<u8>)], said: &[u8]) -> Option<&'a Vec<u8>> {
         let said = hex(said);
         let matches = |pattern: &str| pattern.len() <= said.len() && pattern.bytes().zip(said.bytes()).all(|(wanted, digit)| wanted == b'.' || wanted == digit);
         answers.iter().find(|(pattern, _)| matches(pattern)).map(|(_, answer)| answer)
