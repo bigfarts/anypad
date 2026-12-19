@@ -1,16 +1,15 @@
 //! The controllers that speak one of Xbox's protocols, which Windows reads itself: up to four, each in a slot.
 
 use super::mappings::XINPUT;
-use crate::devices::{self, UsbId};
+use crate::devices::{self, PadType, UsbId};
 use crate::drivers::roster::Twins;
 use crate::mapping::guid::{Guid, bus};
 use crate::devices::ids::*;
 use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::mapping::numbered::{LOW, Numbered};
 use crate::drivers::reader::{Asked as Requests, Line, News, Reader};
-use crate::gamepad::Info;
+use crate::gamepad::{Ask, Battery, Info, Power};
 use crate::drivers::steam::Labels;
-#[cfg(test)]
 use crate::pads::Pad;
 #[cfg(test)]
 use crate::drivers::steam::Steam;
@@ -29,6 +28,8 @@ const ASKED: Duration = Duration::from_millis(2);
 
 type GetState = unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32;
 type GetCapabilities = unsafe extern "system" fn(u32, XINPUT_FLAG, *mut XINPUT_CAPABILITIES) -> u32;
+type SetState = unsafe extern "system" fn(u32, *const XINPUT_VIBRATION) -> u32;
+type GetBattery = unsafe extern "system" fn(u32, BATTERY_DEVTYPE, *mut XINPUT_BATTERY_INFORMATION) -> u32;
 type GetAbout = unsafe extern "system" fn(u32, u32, XINPUT_FLAG, *mut About) -> u32;
 /// What a library's function is till it is known which.
 type Any = unsafe extern "system" fn() -> isize;
@@ -38,6 +39,8 @@ type Any = unsafe extern "system" fn() -> isize;
 struct XInput {
     state: GetState,
     capabilities: GetCapabilities,
+    shake: SetState,
+    battery: GetBattery,
     about: GetAbout,
 }
 
@@ -68,6 +71,8 @@ impl XInput {
                 // (The one with a name leaves out the Xbox button.)
                 state: transmute::<Any, GetState>(GetProcAddress(library, number(100))?),
                 capabilities: transmute::<Any, GetCapabilities>(GetProcAddress(library, s!("XInputGetCapabilities"))?),
+                shake: transmute::<Any, SetState>(GetProcAddress(library, s!("XInputSetState"))?),
+                battery: transmute::<Any, GetBattery>(GetProcAddress(library, s!("XInputGetBatteryInformation"))?),
                 about: transmute::<Any, GetAbout>(GetProcAddress(library, number(108))?),
             })
         }
@@ -84,6 +89,29 @@ impl XInput {
         let mut about = About::default();
         // SAFETY: a place for what is asked.
         (unsafe { (self.about)(1, slot, XINPUT_FLAG::default(), &mut about) } == ERROR_SUCCESS.0).then_some(about)
+    }
+
+    fn shake(self, slot: u32, [low, high]: [u16; 2]) {
+        // SAFETY: what is asked of it, which is only read. (One that is gone says so the next time it is read.)
+        unsafe { (self.shake)(slot, &XINPUT_VIBRATION { wLeftMotorSpeed: low, wRightMotorSpeed: high }) };
+    }
+
+    fn battery(self, slot: u32) -> Battery {
+        let mut battery = XINPUT_BATTERY_INFORMATION::default();
+        // SAFETY: a place for what is asked. (It is as it was if this says nothing: there is none.)
+        unsafe { (self.battery)(slot, BATTERY_DEVTYPE_GAMEPAD, &mut battery) };
+        let power = match battery.BatteryType {
+            BATTERY_TYPE_DISCONNECTED | BATTERY_TYPE_UNKNOWN => return Battery::default(),
+            BATTERY_TYPE_WIRED => Power::Charging,
+            _ => Power::Battery,
+        };
+        let percent = match battery.BatteryLevel {
+            BATTERY_LEVEL_EMPTY => 10,
+            BATTERY_LEVEL_LOW => 40,
+            BATTERY_LEVEL_MEDIUM => 70,
+            _ => 100,
+        };
+        Battery { power, percent: Some(percent) }
     }
 
     /// Which of Steam's own it is, if it is one. (That changes as its players come and go.)
@@ -135,6 +163,7 @@ struct Controller {
     labels: Labels,
     /// The number of what it said last, or 0.
     packet: u32,
+    battery: Battery,
 }
 
 impl Controller {
@@ -153,24 +182,39 @@ impl Controller {
         let mapping = Mapping::find(reader.steam.mappings.iter(), guid).or(XINPUT.first())?;
         // (Where its axes rest is known. The third and the last are the triggers.)
         let numbered = Numbered::new(mapping, [6, BUTTONS.len(), 1], &[0, 0, LOW, 0, 0, LOW]);
-        let info = Info::mapped(&devices::full_name(id, "", &name), guid, mapping);
-        Some(Controller { xinput, slot, id, info, numbered, labels: Labels::of(&reader.steam), packet: 0 })
+        // (One of no known maker is most likely one of the newer ones.)
+        let info = Info::mapped(&devices::full_name(id, "", &name), guid, mapping).typed(PadType::XboxOne);
+        let info = Info { rumble: true, player: Some(slot as u8), ..info };
+        Some(Controller { xinput, slot, id, info, numbered, labels: Labels::of(&reader.steam), packet: 0, battery: Battery::default() })
     }
 
     /// Read it till it is gone, or not wanted.
     fn read(mut self, line: &Line) {
-        let mut held = self.numbered.pad();
+        let mut held = self.pad();
         line.tell(0, News::BySystem { info: self.info.clone().into(), twins: Twins::OfId(self.id) });
         line.tell(0, News::Holds(held));
         let mut requests = Requests::default();
-        while line.wanted() && self.look() {
-            while requests.next(line, Instant::now()).is_some() {}
-            if self.numbered.pad() != held {
-                held = self.numbered.pad();
+        while self.look() {
+            while let Some((_, ask)) = requests.next(line, Instant::now()) {
+                if let Ask::Rumble(strengths, _) = ask {
+                    self.xinput.shake(self.slot, strengths);
+                }
+            }
+            if !line.wanted() {
+                return;
+            }
+            if self.pad() != held {
+                held = self.pad();
                 line.tell(0, News::Holds(held));
             }
             std::thread::sleep(ASKED);
         }
+    }
+
+    fn pad(&self) -> Pad {
+        let mut pad = self.numbered.pad();
+        pad.set_battery(self.battery);
+        pad
     }
 
     /// Ask what it holds now. It is gone if this says no.
@@ -183,6 +227,7 @@ impl Controller {
             self.packet = state.dwPacketNumber;
             self.numbered.by_label = self.labels.now(|| self.xinput.steams(self.slot));
             turn(&mut self.numbered, &state.Gamepad);
+            self.battery = self.xinput.battery(self.slot);
         }
         result != ERROR_DEVICE_NOT_CONNECTED.0
     }
@@ -252,6 +297,14 @@ impl Asked {
 
     pub fn pad(&mut self) -> Pad {
         assert!(self.0.look());
-        self.0.numbered.pad()
+        self.0.pad()
+    }
+
+    pub fn info(&self) -> &Info {
+        &self.0.info
+    }
+
+    pub fn shake(&self, strengths: [u16; 2]) {
+        self.0.xinput.shake(self.0.slot, strengths);
     }
 }

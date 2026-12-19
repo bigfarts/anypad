@@ -9,12 +9,13 @@ use crate::devices::{self, System};
 use crate::drivers::hid::Listed;
 use crate::devices::ids::*;
 use crate::mapping::Mapping;
-use crate::oracle::{Dice, Differ, Oracle, named, needs, state};
+use crate::gamepad::Info;
+use crate::oracle::{Dice, Differ, Oracle, in_words, named, needs, state};
 use crate::drivers::reader::{News, Reader, Told};
 use crate::drivers::steam::Steam;
 use crate::pads::Pad;
 use crate::{Axis, Button, EventKind};
-use std::ffi::{CString, c_char};
+use std::ffi::{CStr, CString, c_char};
 use std::time::{Duration, Instant};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::core::{HSTRING, s};
@@ -33,11 +34,22 @@ fn made_up(library: &str) -> impl Fn(&str) {
     }
 }
 
+/// What one of them says has been done.
+fn did(library: &str) -> String {
+    // SAFETY: names that end in a zero, and what the function is. What it says is there till it is asked again.
+    unsafe {
+        let did = GetProcAddress(LoadLibraryW(&HSTRING::from(library)).unwrap(), s!("made_up_did"));
+        let did = std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn() -> *const c_char>(did.expect("the library is the made-up one"));
+        CStr::from_ptr(did()).to_str().unwrap().into()
+    }
+}
+
 const PATH: &str = r"\\?\hid#vid_1234&pid_5678#6&1&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
 
 /// A joystick, and each thing it has: what it is, and where.
 struct Made {
     info: Listed,
+    motors: bool,
     has: Vec<(&'static str, i64)>,
 }
 
@@ -57,7 +69,7 @@ impl Made {
         let info = Listed { id: (id.vendor, id.product), product, ..Listed::default() };
         let has = (0..axes).map(|at| *AXES.get(at).unwrap_or(&"s")).chain(std::iter::repeat_n("b", buttons)).chain(std::iter::repeat_n("p", hats));
         let has: Vec<_> = has.collect();
-        Made { info, has: has.into_iter().map(|what| (what, somewhere(what, dice))).collect() }
+        Made { info, motors: dice.below(2) == 0, has: has.into_iter().map(|what| (what, somewhere(what, dice))).collect() }
     }
 
     /// The same with more, in any order.
@@ -78,6 +90,7 @@ impl Made {
 
     fn line(&self) -> String {
         let start = format!("joystick\t{PATH}\t{:x}\t{:x}\t{}", self.info.id.0, self.info.id.1, self.info.product);
+        let start = if self.motors { start + "\tf" } else { start };
         self.has.iter().fold(start, |line, (what, at)| format!("{line}\t{what}={at}"))
     }
 
@@ -125,7 +138,23 @@ fn compare(what: &'static str, devices: impl Iterator<Item = Made>, dice: &mut D
         differ.there += usize::from(ours.is_some());
         let when = |made: &Made| format!("{:04x?}, {:?}, {:?}", made.info.id, made.info.product, made.has);
         let mut is_same = differ.same(|| when(&made), sdl, ours.as_mut().map(|ours| state(&ours.pad())));
+        if let Some(ours) = &ours {
+            is_same &= differ.also(|| when(&made), oracle.say("i"), in_words(&Info { rumble: ours.has_motors(), ..ours.info().clone() }));
+        }
+        let mut shakes = [0; 2];
         for _ in 0..if ours.is_some() && is_same { 60 } else { 0 } {
+            if dice.below(8) == 0 {
+                let strengths = [0; 2].map(|_: u16| dice.one(&[0, 1, 2, 3, 0x3fff, 0x8000, 0xffff, 777]));
+                oracle.ask(&format!("m {} {} 60000", strengths[0], strengths[1]));
+                // (SDL asks it nothing if it shakes like that already.)
+                if std::mem::replace(&mut shakes, strengths) != strengths {
+                    ours.as_mut().unwrap().shake(strengths);
+                }
+                let says = oracle.say("did");
+                if !differ.also(|| format!("{}, {strengths:?}", when(&made)), says.split("; ").next().unwrap(), &did("dinput8.dll")) {
+                    break;
+                }
+            }
             for _ in 0..1 + dice.below(3) {
                 let one = dice.below(made.has.len());
                 made.has[one].1 = somewhere(made.has[one].0, dice);
@@ -136,6 +165,8 @@ fn compare(what: &'static str, devices: impl Iterator<Item = Made>, dice: &mut D
                 break;
             }
         }
+        drop(ours);
+        assert_eq!(did("dinput8.dll"), "nothing");
         made_up("gone");
         oracle.ask("gone");
     }
@@ -168,8 +199,22 @@ fn xinputs_controllers() {
         let mut ours = xinput::Asked::of(slot);
         differ.there += usize::from(ours.is_some());
         let mut is_same = differ.same(|| controller.clone(), sdl, ours.as_mut().map(|ours| state(&ours.pad())));
+        if let Some(ours) = &ours {
+            is_same &= differ.also(|| controller.clone(), oracle.say("i"), in_words(ours.info()));
+            assert_eq!(ours.info().player, Some(slot as u8));
+        }
         let mut packet = 0;
         for _ in 0..if ours.is_some() && is_same { 60 } else { 0 } {
+            if dice.below(4) == 0 {
+                let battery = format!("battery {slot} {} {}", dice.one(&[0, 1, 2, 3, 255]), dice.below(5));
+                made_up(&battery);
+                oracle.ask(&battery);
+                let strengths = [0; 2].map(|_: u16| dice.one(&[0, 1, 0x3fff, 0x8000, 0xffff]));
+                oracle.ask(&format!("m {} {} 60000", strengths[0], strengths[1]));
+                ours.as_ref().unwrap().shake(strengths);
+                let says = oracle.say("did");
+                differ.also(|| format!("{controller}, {strengths:?}"), says.split("; ").nth(1).unwrap(), &did("XInput1_4.dll"));
+            }
             // (What has the same number isn't news, and what has none.)
             packet += dice.below(4);
             let sticks = [(); 4].map(|()| axis(&mut dice));
@@ -203,7 +248,8 @@ fn hear(told: &Told, wanted: News) {
 fn a_joystick_comes_and_goes() {
     let (made_up, (reader, told, _wanting)) = (made_up("dinput8.dll"), Reader::new(Steam::default()));
     let mapping = Mapping::parse("03000000341200007856000000000000,A Pad,a:b0,leftx:a0,").unwrap();
-    reader.line().thread(move |line| drop(direct_input::read(&HSTRING::from(PATH), (0x1234, 0x5678), &mapping, &line)));
+    let about = Info::mapped("A Pad", mapping.id, &mapping);
+    reader.line().thread(move |line| drop(direct_input::read(&HSTRING::from(PATH), about, &mapping, &line)));
     // (DirectInput has it a little later than Windows does.)
     std::thread::sleep(Duration::from_millis(30));
     made_up(&format!("joystick\t{PATH}\t1234\t5678\tA Pad\tb=0\tx=0"));

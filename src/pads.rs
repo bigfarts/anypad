@@ -130,9 +130,9 @@ impl<K: Eq + Clone> Pads<K> {
         }
         let id = Id(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
-        let player = self.free_player();
-        self.known.push((key.clone(), Gamepad { id, player, info, pad: Pad::default() }));
-        self.new_players.push(id);
+        let player = info.player.or_else(|| self.free_player());
+        self.known.push((key.clone(), Gamepad { id, player: None, info, pad: Pad::default() }));
+        self.set_player(id, player);
         self.queue.push(Event { pad: id, kind: EventKind::Connected });
         id
     }

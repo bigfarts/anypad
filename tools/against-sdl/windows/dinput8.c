@@ -2,12 +2,15 @@
    tabs between:
      joystick <path> <vendor> <product> <name> <object>...   there is one, with these: x y z X Y Z (the turns) s (a
                                                              slider) b p (a hat) ? (an axis of no kind), and a ! after
-                                                             one that can't be set up, and =<number> where it is
+                                                             one that can't be set up, and =<number> where it is. And
+                                                             f if it has motors
      set <number>...                                         where each of them is now
-     gone                                                    it is unplugged */
+     gone                                                    it is unplugged
+   `made_up_did` says what its motors do. */
 #define COBJMACROS
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -30,6 +33,7 @@ static struct {
     DWORD ids;
     Object objects[MOST];
     int count;
+    BOOL forces;
 } made;
 
 /* (Each that is opened has its own format and its own changes.) */
@@ -37,12 +41,19 @@ typedef struct {
     IDirectInputDevice8W face;
     LONG references;
     DWORD offsets[MOST], size, kept, length, sequence;
-    BOOL acquired;
+    BOOL exclusive, acquired;
     HANDLE changed;
     DIDEVICEOBJECTDATA changes[KEPT];
 } Opened;
 
 static Opened *opened[16];
+
+static DIEFFECT effect;
+static DIPERIODIC wave;
+static DWORD axes[2], commands, starts, centers;
+static LONG directions[2];
+static BOOL is_sine;
+static Opened *effects;
 
 static HRESULT WINAPI device_query(IDirectInputDevice8W *face, REFIID id, void **out) { *out = NULL; return E_NOINTERFACE; }
 static ULONG WINAPI device_add(IDirectInputDevice8W *face) { return InterlockedIncrement(&((Opened *)face)->references); }
@@ -62,7 +73,14 @@ static ULONG WINAPI device_release(IDirectInputDevice8W *face)
     }
     return left;
 }
-static HRESULT WINAPI device_capabilities(IDirectInputDevice8W *face, DIDEVCAPS *capabilities) { capabilities->dwFlags = DIDC_ATTACHED; return DI_OK; }
+static HRESULT WINAPI device_capabilities(IDirectInputDevice8W *face, DIDEVCAPS *capabilities)
+{
+    if (capabilities->dwSize != sizeof(*capabilities)) {
+        return DIERR_INVALIDPARAM;
+    }
+    capabilities->dwFlags = DIDC_ATTACHED | (made.forces ? DIDC_FORCEFEEDBACK : 0);
+    return DI_OK;
+}
 static HRESULT WINAPI device_objects(IDirectInputDevice8W *face, LPDIENUMDEVICEOBJECTSCALLBACKW found, void *context, DWORD kinds)
 {
     for (int i = 0; i < made.count; ++i) {
@@ -92,6 +110,10 @@ static HRESULT WINAPI device_set(IDirectInputDevice8W *face, REFGUID what, const
 {
     if (what == DIPROP_BUFFERSIZE) {
         ((Opened *)face)->kept = min(((const DIPROPDWORD *)header)->dwData, KEPT);
+        return DI_OK;
+    }
+    if (what == DIPROP_AUTOCENTER && made.forces) {
+        centers = ((const DIPROPDWORD *)header)->dwData;
         return DI_OK;
     }
     if (what != DIPROP_RANGE && what != DIPROP_DEADZONE) {
@@ -207,16 +229,94 @@ static HRESULT WINAPI device_notify(IDirectInputDevice8W *face, HANDLE changed) 
 static HRESULT WINAPI device_level(IDirectInputDevice8W *face, HWND window, DWORD flags)
 {
     /* (As Windows does.) */
+    ((Opened *)face)->exclusive = (flags & DISCL_EXCLUSIVE) != 0;
     return flags == (DISCL_NONEXCLUSIVE | DISCL_BACKGROUND) || IsWindow(window) ? DI_OK : E_HANDLE;
 }
 static HRESULT WINAPI device_poll(IDirectInputDevice8W *face) { return ready((Opened *)face); }
-static HRESULT WINAPI device_command(IDirectInputDevice8W *face, DWORD command) { return DIERR_UNSUPPORTED; }
+
+/* What its motors play. There is one effect, or none. */
+static HRESULT forceful(Opened *this)
+{
+    HRESULT result = ready(this);
+    if (!made.forces) {
+        return DIERR_UNSUPPORTED;
+    }
+    return result == DIERR_INPUTLOST ? result : this->exclusive && SUCCEEDED(result) ? DI_OK : DIERR_NOTEXCLUSIVEACQUIRED;
+}
+static HRESULT WINAPI device_command(IDirectInputDevice8W *face, DWORD command)
+{
+    HRESULT result = forceful((Opened *)face);
+    if (SUCCEEDED(result)) {
+        commands = command == DISFFC_RESET ? command : commands * 256 + command;
+        starts = 0;
+    }
+    return result;
+}
+
+static void copy_effect(const DIEFFECT *from)
+{
+    effect = *from;
+    memset(&wave, 0, sizeof(wave));
+    memcpy(&wave, from->lpvTypeSpecificParams, min(sizeof(wave), from->cbTypeSpecificParams));
+    memcpy(axes, from->rgdwAxes, sizeof(DWORD) * min(2, from->cAxes));
+    memcpy(directions, from->rglDirection, sizeof(LONG) * min(2, from->cAxes));
+}
+static ULONG WINAPI effect_add(IDirectInputEffect *face) { return 2; }
+static ULONG WINAPI effect_release(IDirectInputEffect *face) { return 1; }
+static HRESULT WINAPI effect_set(IDirectInputEffect *face, const DIEFFECT *from, DWORD which)
+{
+    HRESULT result = forceful(effects);
+    if (SUCCEEDED(result) && which != (DIEP_DURATION | DIEP_TYPESPECIFICPARAMS)) {
+        return DIERR_INVALIDPARAM;
+    }
+    if (SUCCEEDED(result)) {
+        copy_effect(from);
+    }
+    return result;
+}
+static HRESULT WINAPI effect_start(IDirectInputEffect *face, DWORD times, DWORD flags)
+{
+    HRESULT result = forceful(effects);
+    if (SUCCEEDED(result)) {
+        starts += times;
+    }
+    return result;
+}
+static HRESULT WINAPI effect_unload(IDirectInputEffect *face) { starts = 0; return DI_OK; }
+static IDirectInputEffectVtbl effect_functions = {
+    .AddRef = effect_add, .Release = effect_release, .SetParameters = effect_set, .Start = effect_start, .Unload = effect_unload,
+};
+static IDirectInputEffect the_effect = { &effect_functions };
+static HRESULT WINAPI device_effect(IDirectInputDevice8W *face, REFGUID kind, const DIEFFECT *from, IDirectInputEffect **out, IUnknown *outer)
+{
+    HRESULT result = forceful((Opened *)face);
+    if (SUCCEEDED(result)) {
+        is_sine = IsEqualGUID(kind, &GUID_Sine);
+        effects = (Opened *)face;
+        copy_effect(from);
+        *out = &the_effect;
+    }
+    return result;
+}
+
+__declspec(dllexport) const char *made_up_did(void)
+{
+    static char did[1024];
+    strcpy(did, "nothing");
+    if (starts) {
+        snprintf(did, sizeof(did), "%s %lx %lu: %lu %lx %lu %lu %lu %lx %lu, %lu %ld %lu %ld, %d %lu, %lu %ld %lu %lu", is_sine ? "sine" : "other", commands, centers, effect.dwSize,
+                 effect.dwFlags, effect.dwDuration, effect.dwSamplePeriod, effect.dwGain, effect.dwTriggerButton, effect.cAxes, axes[0], directions[0], axes[1],
+                 directions[1], effect.lpEnvelope != NULL, effect.dwStartDelay, wave.dwMagnitude, wave.lOffset, wave.dwPhase, wave.dwPeriod);
+    }
+    return did;
+}
 
 static IDirectInputDevice8WVtbl device_functions = {
     .QueryInterface = device_query, .AddRef = device_add, .Release = device_release, .GetCapabilities = device_capabilities,
     .EnumObjects = device_objects, .GetProperty = device_get, .SetProperty = device_set, .Acquire = device_acquire,
     .Unacquire = device_unacquire, .GetDeviceState = device_state, .GetDeviceData = device_data, .SetDataFormat = device_format,
     .SetEventNotification = device_notify, .SetCooperativeLevel = device_level, .SendForceFeedbackCommand = device_command, .Poll = device_poll,
+    .CreateEffect = device_effect,
 };
 
 static HRESULT WINAPI query(IDirectInput8W *face, REFIID id, void **out) { *out = face; return S_OK; }
@@ -310,12 +410,15 @@ __declspec(dllexport) void made_up(const char *line)
     if (!strcmp(copy, "joystick")) {
         made.there = FALSE;
         made.count = 0;
+        made.forces = FALSE;
+        starts = commands = centers = 0;
         ++made.id.Data1;
         char *path = strtok(rest, "\t"), *vendor = strtok(NULL, "\t"), *product = strtok(NULL, "\t"), *name = strtok(NULL, "\t"), *object;
         MultiByteToWideChar(CP_UTF8, 0, path, -1, made.path, MAX_PATH);
         MultiByteToWideChar(CP_UTF8, 0, name, -1, made.name, MAX_PATH);
         made.ids = MAKELONG(strtoul(vendor, NULL, 16), strtoul(product, NULL, 16));
         while ((object = strtok(NULL, "\t")) && made.count < MOST) {
+            made.forces |= object[0] == 'f';
             for (int i = 0; i < ARRAYSIZE(KINDS); ++i) {
                 if (KINDS[i].letter == object[0]) {
                     const char *at = strchr(object, '=');

@@ -29,8 +29,8 @@ impl Gamepad {
         &self.info
     }
 
-    /// Which player's it is, from 0: the lowest number that was free when it came, unless
-    /// [`Gamepads::set_player`](crate::Gamepads::set_player) said otherwise.
+    /// Which player's it is, from 0: the one its system or its adapter had it for when it came, or else the lowest number
+    /// that was free, unless [`Gamepads::set_player`](crate::Gamepads::set_player) said otherwise.
     pub fn player(&self) -> Option<u8> {
         self.player
     }
@@ -91,6 +91,8 @@ pub struct Info {
     /// Whether it shows which player's it is.
     pub player_light: bool,
     pub(crate) labels: Labels,
+    /// Which player's its system or its adapter has it for, from 0, if any does.
+    pub(crate) player: Option<u8>,
 }
 
 impl Info {

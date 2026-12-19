@@ -1,6 +1,8 @@
 //! A joystick no driver here is for, by what DirectInput makes of its reports: axes, buttons and hats, which are numbered
 //! here as they are for the mappings.
 
+mod motors;
+
 use super::mappings::DIRECT_INPUT;
 use super::{Opened, Ringer, open_device};
 use crate::devices::{self, PadType, UsbId};
@@ -11,7 +13,8 @@ use crate::devices::ids::*;
 use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::mapping::numbered::{HIGH, LOW, Numbered};
 use crate::drivers::reader::{Asked as Requests, Line, News, Reader};
-use crate::gamepad::Info;
+use crate::gamepad::{Ask, Info};
+use motors::Motors;
 #[cfg(test)]
 use crate::pads::Pad;
 #[cfg(test)]
@@ -45,8 +48,8 @@ pub(super) fn otherwise(reader: &Reader, info: &Listed, path: &HSTRING) -> Optio
     Some(Box::new(move |device: Opened, line: &Line| {
         // (DirectInput opens it for itself.)
         drop(device);
-        line.tell(0, News::BySystem { info: about.into(), twins: Twins::OfId(id) });
-        if let Err(why) = read(&path, id, &mapping, line) {
+        line.tell(0, News::BySystem { info: about.clone().into(), twins: Twins::OfId(id) });
+        if let Err(why) = read(&path, about, &mapping, line) {
             log::debug!("gamepad: a joystick is gone: {why}");
         }
     }))
@@ -64,16 +67,19 @@ fn mapping(reader: &Reader, info: &Listed) -> Option<(Guid, Mapping)> {
 }
 
 /// Read it till it is gone, or not wanted.
-pub(super) fn read(path: &HSTRING, id: UsbId, mapping: &Mapping, line: &Line) -> Result<()> {
+pub(super) fn read(path: &HSTRING, about: Info, mapping: &Mapping, line: &Line) -> Result<()> {
     let Some(joystick) = KNOWS.into_iter().find_map(|wait| {
         std::thread::sleep(wait);
         line.wanted().then(|| Joystick::at(path)).and_then(Result::transpose)
     }) else {
         return Ok(());
     };
-    let joystick = joystick?;
+    let mut joystick = joystick?;
     line.ring_with(joystick.ringer.bell());
-    let mut numbered = joystick.numbered(id, mapping);
+    let mut numbered = joystick.numbered((about.vendor, about.product), mapping);
+    if joystick.motors.is_some() {
+        line.tell(0, News::Is(Info { rumble: true, ..about }.into()));
+    }
     // (It may be another program's alone for now.)
     if joystick.acquire().is_ok() {
         std::thread::sleep(STARTS);
@@ -82,9 +88,18 @@ pub(super) fn read(path: &HSTRING, id: UsbId, mapping: &Mapping, line: &Line) ->
     let mut held = numbered.pad();
     line.tell(0, News::Holds(held));
     let mut requests = Requests::default();
-    while line.wanted() {
-        while requests.next(line, Instant::now()).is_some() {}
-        joystick.wait();
+    loop {
+        while let Some((_, ask)) = requests.next(line, Instant::now()) {
+            if let Ask::Rumble(strengths, _) = ask
+                && let Err(why) = joystick.shake(strengths)
+            {
+                log::debug!("gamepad: a joystick's motors: {why}");
+            }
+        }
+        if !line.wanted() {
+            return Ok(());
+        }
+        joystick.wait(requests.due());
         let looked = joystick.look(&mut numbered, |numbered| {
             if numbered.pad() != held {
                 held = numbered.pad();
@@ -96,7 +111,6 @@ pub(super) fn read(path: &HSTRING, id: UsbId, mapping: &Mapping, line: &Line) ->
             open_device(path, 0)?;
         }
     }
-    Ok(())
 }
 
 struct Joystick {
@@ -107,6 +121,7 @@ struct Joystick {
     ringer: Arc<Ringer>,
     /// Whether it tells of that, and keeps what it was. One that doesn't is asked what it holds.
     tells: bool,
+    motors: Option<Motors>,
 }
 
 impl Joystick {
@@ -139,9 +154,7 @@ impl Joystick {
         let mut objects = Objects { device: &device, inputs: Inputs::default() };
         // SAFETY: what is wanted of it is in places that are kept during each call. `object` runs during its own only,
         // with the list.
-        let (changed, tells) = unsafe {
-            // (No window is asked for with these two.)
-            device.SetCooperativeLevel(HWND::default(), DISCL_BACKGROUND | DISCL_NONEXCLUSIVE)?;
+        let (changed, tells, motors) = unsafe {
             let mut format = format();
             device.SetDataFormat(&mut DIDATAFORMAT {
                 dwSize: size_of::<DIDATAFORMAT>() as u32,
@@ -151,17 +164,22 @@ impl Joystick {
                 dwNumObjs: format.len() as u32,
                 rgodf: format.as_mut_ptr(),
             })?;
+            let motors = Motors::of(&device);
+            if motors.is_none() {
+                // (No window is asked for with these two.)
+                device.SetCooperativeLevel(HWND::default(), DISCL_BACKGROUND | DISCL_NONEXCLUSIVE)?;
+            }
             device.EnumObjects(Some(object), (&raw mut objects).cast(), DIDFT_AXIS | DIDFT_BUTTON | DIDFT_POV)?;
             let length = DIPROPDWORD { diph: header::<DIPROPDWORD>(0, DIPH_DEVICE), dwData: KEPT as u32 };
             // (A success too may say that it has to be asked.)
             let is_kept = (device.vtable().SetProperty)(device.as_raw(), numbered_property(DIPROP_BUFFERSIZE), (&raw const length.diph).cast_mut());
             let changed = Owned::new(CreateEventW(None, false, false, PCWSTR::null())?);
             let is_told = (device.vtable().SetEventNotification)(device.as_raw(), *changed);
-            (changed, [is_kept, is_told].iter().all(|result| result.is_ok() && *result != DI_POLLEDDEVICE))
+            (changed, [is_kept, is_told].iter().all(|result| result.is_ok() && *result != DI_POLLEDDEVICE), motors)
         };
         let Objects { mut inputs, .. } = objects;
         inputs.axes.sort();
-        Ok(Joystick { device, inputs, changed, ringer: Ringer::new()?, tells })
+        Ok(Joystick { device, inputs, changed, ringer: Ringer::new()?, tells, motors })
     }
 
     fn numbered(&self, id: UsbId, mapping: &Mapping) -> Numbered {
@@ -174,9 +192,15 @@ impl Joystick {
         unsafe { self.device.Acquire() }
     }
 
-    /// Wait till something has changed, or is asked of it, or for a while.
-    fn wait(&self) {
-        self.ringer.wait(*self.changed, if self.tells { LOOKS } else { ASKED });
+    /// Wait till something has changed, or is asked of it, or till then, or for a while.
+    fn wait(&self, till: Option<Instant>) {
+        let most = if self.tells { LOOKS } else { ASKED };
+        self.ringer.wait(*self.changed, till.map_or(most, |till| till.saturating_duration_since(Instant::now()).min(most)));
+    }
+
+    /// Shake its motors, if it has any.
+    fn shake(&mut self, strengths: [u16; 2]) -> Result<()> {
+        self.motors.as_mut().map_or(Ok(()), |motors| motors.shake(&self.device, strengths))
     }
 
     /// Have `numbered` do what it has done since the last time, and look at that after each.
@@ -222,6 +246,7 @@ impl Joystick {
 
 impl Drop for Joystick {
     fn drop(&mut self) {
+        self.motors = None;
         // SAFETY: a device that is kept till after this.
         unsafe {
             let _ = self.device.Unacquire();
@@ -393,21 +418,33 @@ fn directions(way: u32) -> u8 {
 
 /// The same of one that `against_sdl` has made up, on the thread that asks.
 #[cfg(test)]
-pub(super) struct Asked(Joystick, Numbered);
+pub(super) struct Asked(Joystick, Numbered, Info);
 
 #[cfg(test)]
 impl Asked {
     pub fn of(info: &Listed, path: &HSTRING) -> Option<Asked> {
-        let (_, mapping) = mapping(&Reader::new(Steam::default()).0, info)?;
+        let (guid, mapping) = mapping(&Reader::new(Steam::default()).0, info)?;
         let joystick = Joystick::at(path).unwrap()?;
         let mut numbered = joystick.numbered(info.id, &mapping);
         joystick.acquire().unwrap();
         joystick.hold(&mut numbered).unwrap();
-        Some(Asked(joystick, numbered))
+        Some(Asked(joystick, numbered, Info::mapped(&info.name(), guid, &mapping)))
     }
 
     pub fn rests_in_the_middle(&self, id: UsbId) -> bool {
         !Numbered::rests(id, self.0.inputs.counts()[0]).is_empty()
+    }
+
+    pub fn info(&self) -> &Info {
+        &self.2
+    }
+
+    pub fn has_motors(&self) -> bool {
+        self.0.motors.is_some()
+    }
+
+    pub fn shake(&mut self, strengths: [u16; 2]) {
+        self.0.shake(strengths).unwrap();
     }
 
     pub fn pad(&mut self) -> Pad {

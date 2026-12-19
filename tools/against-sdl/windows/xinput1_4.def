@@ -2,6 +2,8 @@ EXPORTS
     XInputGetState
     XInputSetState
     XInputGetCapabilities
+    XInputGetBatteryInformation
     XInputGetStateEx @100 NONAME
     XInputGetCapabilitiesEx=capabilities_and_ids @108 NONAME
     made_up
+    made_up_did

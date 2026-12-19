@@ -208,7 +208,6 @@ impl Differ {
     }
 
     /// Whether something else is the same, which isn't a state.
-    #[cfg(target_os = "macos")]
     pub fn also<T: PartialEq + std::fmt::Debug>(&mut self, when: impl FnOnce() -> String, sdl: T, ours: T) -> bool {
         let same = sdl == ours;
         if !same {
