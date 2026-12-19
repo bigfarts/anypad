@@ -31,6 +31,32 @@ def usb_id(vendor, product):
     return f"(0x{int(vendor, 16):04x}, 0x{int(product, 16):04x})"
 
 
+def rows_of(what, source, row):
+    """Every row that matches, with what SDL says of it: the comment beside it, or the lines right above it."""
+    rows, above, beside = [], [], 0
+    for line in source.splitlines():
+        if m := re.match(row, line):
+            comment = re.fullmatch(r"\s*(?://\s*(.*?)|/\*\s*(.*?)\s*\*/)?\s*", line[m.end():])
+            if not comment:
+                sys.exit(f"{what}: what is after {line}")
+            comment = " ".join((comment[1] or comment[2] or "").split())
+            beside += comment != ""
+            rows.append((m.groups(), [], comment) if comment else (m.groups(), above, ""))
+            above = []
+        elif m := re.match(r"\s*//+\s*(.*?)\s*$", line):
+            above.append(m[1])
+        else:
+            above = []
+    same(what, len(rows), len(re.findall(row, source, re.M)))
+    same(f"{what}' comments", beside, len(re.findall(row + r"[ \t]*(?://|/\*)[ \t]*\S", source, re.M)))
+    return rows
+
+
+def commented(row, above, beside, indent="    "):
+    """A row of a table with what SDL says of it."""
+    return "".join(f"{indent}// {line}\n" for line in above) + f"{indent}{row}" + (f" // {beside}" if beside else "") + "\n"
+
+
 def text(name):
     return "None" if name is None else 'Some("' + name.replace("\\", "\\\\").replace('"', '\\"') + '")'
 
@@ -144,21 +170,20 @@ KINDS = {
     "SwitchJoyConLeft": "Unknown", "SwitchJoyConRight": "Unknown", "SwitchJoyConPair": "Unknown", "MobileTouch": "Unknown",
 }
 source = (joystick / "controller_list.h").read_text()
-rows = re.findall(
+rows = rows_of("controllers", source,
     r"^\s*\{\s*MAKE_CONTROLLER_ID\s*\(\s*0[xX](\w+),\s*0[xX](\w+)\s*\),\s*k_eControllerType_(\w+),\s*"
-    r'(?:NULL|"([^"]*)")\s*\}',
-    source, re.M)
-same("controllers", len(rows), len(re.findall(r"^\s*\{\s*MAKE_CONTROLLER_ID", source, re.M)))
-if new := {kind for _, _, kind, _ in rows} - KINDS.keys():
+    r'(?:NULL|"([^"]*)")\s*\},?')
+same("controllers in all", len(rows), len(re.findall(r"^\s*\{\s*MAKE_CONTROLLER_ID", source, re.M)))
+if new := {kind for (_, _, kind, _), *_ in rows} - KINDS.keys():
     sys.exit(f"controllers: the kinds {', '.join(sorted(new))}")
 controllers = {}
-for vendor, product, kind, name in rows:
+for (vendor, product, kind, name), *said in rows:
     left_out["controllers listed again"] += usb_id(vendor, product) in controllers
-    controllers.setdefault(usb_id(vendor, product), (KINDS[kind], text(name or None)))
+    controllers.setdefault(usb_id(vendor, product), (KINDS[kind], text(name or None), said))
 write("devices/controllers", "The controllers known, in order", "controller_list.h", f"""use crate::platform::desktop::devices::{{Kind::{{self, *}}, UsbId}};
 
 pub static CONTROLLERS: &[(UsbId, Kind, Option<&str>)] = &[
-{''.join(f"    ({id}, {kind}, {name}),{chr(10)}" for id, (kind, name) in sorted(controllers.items()))}];
+{''.join(commented(f"({id}, {kind}, {name}),", *said) for id, (kind, name, said) in sorted(controllers.items()))}];
 """)
 
 # The lists of devices with something particular about them.
@@ -174,13 +199,19 @@ UNUSED = {"arcadestick_devices", "flightstick_devices", "throttle_devices"}
 source = (joystick / "SDL_joystick.c").read_text()
 count, body = 0, "use crate::platform::desktop::devices::UsbId;\n"
 for name, rows in re.findall(r"static Uint32 initial_(\w+)\[\] = \{(.*?)\n\};", source, re.S):
-    ids = re.findall(r"^\s*MAKE_VIDPID\(0x(\w+), 0x(\w+)\)", rows, re.M)
-    count += len(ids)
+    rows = rows_of(name, rows, r"^\s*MAKE_VIDPID\(0x(\w+), 0x(\w+)\),?")
+    count += len(rows)
     if name in UNUSED:
-        left_out[name] = len(ids)
+        left_out[name] = len(rows)
         continue
     list, what = LISTS.pop(name)
-    body += f"\n/// {what}.\npub static {list}: &[UsbId] = &[\n" + "".join(f"    {usb_id(*id)},\n" for id in ids) + "];\n"
+    body += f"\n/// {what}.\npub static {list}: &[UsbId] = &[\n"
+    for id, above, beside in rows:
+        # (SDL says nothing of some that the controllers' list tells of.)
+        if not above and not beside and usb_id(*id) in controllers:
+            *_, (above, beside) = controllers[usb_id(*id)]
+        body += commented(f"{usb_id(*id)},", above, beside)
+    body += "];\n"
 same("devices", count, len(re.findall(r"^\s*MAKE_VIDPID\(", source, re.M)))
 if LISTS:
     sys.exit(f"devices: no {', '.join(LISTS)}")
@@ -188,25 +219,28 @@ write("devices/lists", "Devices with something particular about them", "SDL_joys
 
 # Who makes controllers with Xbox's protocols, which one tells by its USB interface.
 source = (joystick / "hidapi/SDL_hidapijoystick.c").read_text()
-makers = [re.findall(r"^\s*0x(\w+),", rows, re.M) for rows in re.findall(r"SUPPORTED_VENDORS\[\] = \{(.*?)\};", source, re.S)]
-if len(makers) != 2:
-    sys.exit(f"makers: {len(makers)} lists")
+lists = re.findall(r"SUPPORTED_VENDORS\[\] = \{(.*?)\};", source, re.S)
+if len(lists) != 2:
+    sys.exit(f"makers: {len(lists)} lists")
+makers = [rows_of(f"{console} makers", rows, r"^\s*0x(\w+),") for console, rows in zip(("Xbox 360", "Xbox One"), lists)]
 same("makers", sum(map(len, makers)), len(re.findall(r"^\s*0x\w+,", source, re.M)))
 write("devices/makers", "Whose controllers may speak Xbox's protocols", "SDL_hidapijoystick.c", "\n".join(
-    f"/// The {console}'s.\npub static {list}: &[u16] = &[{', '.join(f'0x{id.lower()}' for id in ids)}];\n"
-    for console, list, ids in zip(("Xbox 360", "Xbox One"), ("XBOX_360", "XBOX_ONE"), makers)))
+    f"/// The {console}'s.\npub static {list}: &[u16] = &[\n"
+    + "".join(commented(f"0x{id.lower()},", *said) for (id,), *said in rows) + "];\n"
+    for console, list, rows in zip(("Xbox 360", "Xbox One"), ("XBOX_360", "XBOX_ONE"), makers)))
 
 # The vendors', products' and usages' names.
 source = (joystick / "usb_ids.h").read_text()
-ids = re.findall(r"^#define (\w+)[ \t]+(0[xX][0-9a-fA-F]+)", source, re.M)
-same("ids", len(ids), len(re.findall(r"^#define \w+[ \t]+\S", source, re.M)))
-names = {}
-for name, value in ids:
+rows = rows_of("ids", source, r"^#define (\w+)[ \t]+(0[xX][0-9a-fA-F]+)")
+same("ids in all", len(rows), len(re.findall(r"^#define \w+[ \t]+\S", source, re.M)))
+names, body = {}, ""
+for (name, value), above, beside in rows:
     left_out["ids said again"] += name in names
     if names.setdefault(name, value) != value:
         sys.exit(f"ids: {name} is both {names[name]} and {value}")
-write("ids", "Vendors, products and usages by name", "usb_ids.h", "#![allow(dead_code)]\n\n" + "".join(
-    f"pub const {name.removeprefix('USB_')}: u16 = {value.lower()};\n" for name, value in names.items()))
+    if f" {name.removeprefix('USB_')}:" not in body:
+        body += ("\n" if above else "") + commented(f"pub const {name.removeprefix('USB_')}: u16 = {value.lower()};", above, beside, "")
+write("ids", "Vendors, products and usages by name", "usb_ids.h", "#![allow(dead_code)]\n\n" + body.lstrip("\n"))
 
 print("left out:")
 for what, count in left_out.items():
