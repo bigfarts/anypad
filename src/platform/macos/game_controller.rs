@@ -6,9 +6,9 @@
 //! these.
 
 use crate::platform::apple::{self, Model, Reading};
-use crate::platform::desktop::reader::{Line, News, Reader};
+use crate::drivers::reader::{Line, News, Reader};
 use crate::devices::{PadType, System, UsbId};
-use crate::platform::desktop::roster::Twins;
+use crate::drivers::roster::Twins;
 use crate::devices::ids::*;
 use crate::pads::Pad;
 use objc2::rc::{Retained, autoreleasepool};
@@ -151,7 +151,7 @@ fn twins(model: Model, name: &str) -> Twins {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::desktop::steam::Steam;
+    use crate::drivers::steam::Steam;
     use crate::{Axis, Button};
     use objc2::runtime::AnyObject;
     use objc2::{AllocAnyThread, DefinedClass, define_class};

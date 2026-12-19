@@ -31,8 +31,9 @@ const BUSY: Duration = Duration::from_secs(1);
 /// The class of HID interfaces.
 const HID: u8 = 3;
 
-/// Hand `reader` what is read this way of every device, the ones attached and then each that comes.
-pub(super) fn watch(reader: Arc<Reader>) -> io::Result<()> {
+/// Hand `reader` what is read this way of every device, the ones attached and then each that comes. The system's own
+/// driver comes first: `settle` waits for it, if there may be one.
+pub fn watch(reader: Arc<Reader>, settle: fn(&DeviceInfo)) -> io::Result<()> {
     // (From before the list is made, so none is missed. One that comes in between is there twice.)
     let mut watch = nusb::watch_devices()?;
     std::thread::Builder::new().name("anypad USB devices".into()).spawn(move || {
@@ -40,7 +41,10 @@ pub(super) fn watch(reader: Arc<Reader>) -> io::Result<()> {
         let mut found = |device: &DeviceInfo| {
             if here.insert(device.id())
                 && is_read_here(device)
-                && let Err(why) = attach(&reader, device)
+                && let Err(why) = {
+                    settle(device);
+                    attach(&reader, device)
+                }
             {
                 log::warn!("gamepad: a USB device, {:04x}:{:04x}: {why}", device.vendor_id(), device.product_id());
             }
@@ -91,9 +95,6 @@ fn is_read_here(device: &DeviceInfo) -> bool {
 
 /// Hand `reader` each interface of a device.
 fn attach(reader: &Reader, found: &DeviceInfo) -> Result<(), nusb::Error> {
-    // The system's own driver comes first, if it has one.
-    #[cfg(target_os = "macos")]
-    super::system::settle(found.registry_entry_id());
     let device = found.open().wait()?;
     let Some(configuration) = device.active_configuration().ok().or_else(|| device.configurations().next()) else { return Ok(()) };
     if device.active_configuration().is_err() {
@@ -247,7 +248,7 @@ impl Device for Opened {
 }
 
 /// The interface some controllers have beside their HID one, which takes commands and answers them.
-pub(super) struct Commands {
+pub struct Commands {
     commands: Endpoint<Bulk, Out>,
     answers: Endpoint<Bulk, In>,
 }

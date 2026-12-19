@@ -4,9 +4,9 @@
 //! `tools/against-sdl/build-systems.sh` makes the SDL this asks, and `tools/in-linux.sh` runs both.
 
 use super::*;
-use crate::platform::Backend;
-use crate::platform::desktop::Gamepads;
-use crate::platform::desktop::oracle::{Dice, Oracle, State, named, needs, same, state};
+use crate::platform::{Backend, open};
+use crate::drivers::Gamepads;
+use crate::oracle::{Dice, Oracle, State, named, needs, same, state};
 use rustix::ioctl::{Ioctl, IoctlOutput, Opcode, opcode};
 use std::ffi::c_void;
 use std::io::Write;
@@ -177,7 +177,7 @@ fn devices() {
     // (SDL watches a folder that is only there while there is something in it.)
     let _keyboard = Pad { keys: vec![30], name: "A Keyboard".into(), ..Pad::default() }.make();
     let mut oracle = Oracle::new(&mut Command::new(std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program with SDL")));
-    let mut gamepads = Gamepads::open().unwrap();
+    let mut gamepads = open().unwrap();
     let mut dice = Dice::NEW;
     // (SDL's has no comma between these, so it reads them as one.)
     let joined = [0x03000000632500007805000011010000, 0x03000000790000001600000011010000, 0x03000000632500007505000011010000].map(Guid::hex);
@@ -253,7 +253,7 @@ fn what_is_lost_is_asked_for() {
     let faces = [(SOUTH, Button::South), (EAST, Button::East), (NORTH, Button::West), (WEST, Button::North), (SELECT, Button::Back), (START, Button::Start)];
     let axes = [X, Y].map(|axis| (axis, Range { at: 0, low: -32768, high: 32767, other: [0; 3] }));
     let pad = Pad { ids: [0x1234, 0x7777, 1], keys: faces.map(|(key, _)| key).into(), axes: axes.into(), name: "A Pad".into(), ..Pad::default() };
-    let (mut made, mut gamepads, mut dice) = (pad.make(), Gamepads::open().unwrap(), Dice::NEW);
+    let (mut made, mut gamepads, mut dice) = (pad.make(), open().unwrap(), Dice::NEW);
     for round in 0..200 {
         let mut held = [false; 6];
         let events: Vec<_> = (0..2000).map(|_| (dice.below(6), dice.below(2))).collect();

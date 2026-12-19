@@ -20,14 +20,15 @@ pub struct Gamepads {
     controllers: Vec<(Retained<GCController>, Option<Reading>)>,
 }
 
-impl Backend for Gamepads {
-    fn open() -> Result<Self, Error> {
-        if !apple::is_here() {
-            return Err(Error("this version of the system is too old to read gamepads: it needs iOS 14".into()));
-        }
-        Ok(Gamepads { pads: Pads::default(), controllers: Vec::new() })
+/// Start reading gamepads.
+pub fn open() -> Result<Gamepads, Error> {
+    if !apple::is_here() {
+        return Err(Error("this version of the system is too old to read gamepads: it needs iOS 14".into()));
     }
+    Ok(Gamepads { pads: Pads::default(), controllers: Vec::new() })
+}
 
+impl Backend for Gamepads {
     fn poll(&mut self) -> Vec<Event> {
         // SAFETY: the framework's class property, read on the thread that polls.
         let listed = unsafe { GCController::controllers() }.to_vec();
@@ -68,7 +69,7 @@ mod tests {
     #[test]
     fn the_controllers_are_read() {
         use super::Backend;
-        let events = super::Gamepads::open().unwrap().poll();
+        let events = super::open().unwrap().poll();
         if let Some(first) = events.first() {
             assert!(matches!(first.kind, crate::EventKind::Connected));
         }

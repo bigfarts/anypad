@@ -2,19 +2,19 @@
 //! here as they are for the mappings.
 
 use super::mappings::DIRECT_INPUT;
-use super::{Opened, open};
+use super::{Opened, open_device};
 use crate::devices::{self, PadType, UsbId};
-use crate::platform::desktop::roster::Twins;
+use crate::drivers::roster::Twins;
 use crate::mapping::guid::{Guid, bus};
-use crate::platform::desktop::hid::{Info, Otherwise};
+use crate::drivers::hid::{Info, Otherwise};
 use crate::devices::ids::*;
 use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::mapping::numbered::{HIGH, LOW, Numbered};
-use crate::platform::desktop::reader::{Line, News, Reader};
+use crate::drivers::reader::{Line, News, Reader};
 #[cfg(test)]
 use crate::pads::Pad;
 #[cfg(test)]
-use crate::platform::desktop::steam::Steam;
+use crate::drivers::steam::Steam;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::time::Duration;
@@ -87,7 +87,7 @@ pub(super) fn read(path: &HSTRING, id: UsbId, mapping: &Mapping, line: &Line) ->
         });
         if looked.is_err() && joystick.acquire().is_err() {
             // (Either it is gone, or it will be back.)
-            open(path, 0)?;
+            open_device(path, 0)?;
         }
     }
     Ok(())

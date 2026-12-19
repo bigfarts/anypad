@@ -2,17 +2,17 @@
 
 use super::mappings::XINPUT;
 use crate::devices::UsbId;
-use crate::platform::desktop::roster::Twins;
+use crate::drivers::roster::Twins;
 use crate::mapping::guid::{Guid, bus};
 use crate::devices::ids::*;
 use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::mapping::numbered::{LOW, Numbered};
-use crate::platform::desktop::reader::{Line, News, Reader};
-use crate::platform::desktop::steam::Labels;
+use crate::drivers::reader::{Line, News, Reader};
+use crate::drivers::steam::Labels;
 #[cfg(test)]
 use crate::pads::Pad;
 #[cfg(test)]
-use crate::platform::desktop::steam::Steam;
+use crate::drivers::steam::Steam;
 use std::mem::transmute;
 use std::sync::{Arc, Weak};
 use std::time::Duration;

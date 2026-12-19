@@ -10,10 +10,11 @@ mod mappings;
 mod xinput;
 
 use crate::devices::UsbId;
-use super::hid::{Device, Info};
+use crate::drivers::hid::{Device, Info};
 use crate::devices::ids::*;
-use super::reader::Reader;
-use super::usb::Commands;
+use crate::drivers::reader::Reader;
+use crate::Error;
+use crate::drivers::usb::{self, Commands};
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::io;
@@ -26,9 +27,18 @@ use windows::Win32::Devices::Properties::*;
 use windows::Win32::Foundation::{DEVPROPKEY, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile, WriteFile};
 use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED};
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
-use windows::core::{GUID, HRESULT, HSTRING, Owned, PCWSTR, s, w};
+use windows::core::{GUID, HRESULT, HSTRING, Owned, PCWSTR};
+
+pub use crate::drivers::Gamepads;
+
+/// Start reading gamepads.
+pub fn open() -> Result<Gamepads, Error> {
+    Gamepads::open(|reader| {
+        watch(reader.clone())?;
+        usb::watch(reader, |_| {})
+    })
+}
 
 /// How often the thread that finds devices looks whether it is wanted.
 const LOOKS: Duration = Duration::from_secs(1);
@@ -40,7 +50,7 @@ const XINPUT_KNOWS: [Duration; 2] = [Duration::from_millis(300), Duration::from_
 const SENT: Duration = Duration::from_secs(1);
 
 /// Hand `reader` every HID device, the ones attached and then each that comes, and what XInput has.
-pub(super) fn watch(reader: Arc<Reader>) -> io::Result<()> {
+fn watch(reader: Arc<Reader>) -> io::Result<()> {
     let (tell, changes) = channel();
     // (From before the list is made, so none is missed. One that comes in between is there twice.)
     let watching = Watching::new(tell)?;
@@ -197,7 +207,7 @@ const NOT_ASKED: [UsbId; 8] = [
 
 /// What a device is, if it is something to play with.
 fn info(path: &HSTRING) -> Option<Info> {
-    let device = open(path, 0).ok()?;
+    let device = open_device(path, 0).ok()?;
     let mut about = HIDD_ATTRIBUTES { Size: size_of::<HIDD_ATTRIBUTES>() as u32, ..HIDD_ATTRIBUTES::default() };
     // SAFETY: a HID device, and a place for what it is.
     if !unsafe { HidD_GetAttributes(*device, &mut about) } {
@@ -352,7 +362,7 @@ fn property(wanted: DEVPROPTYPE, ask: impl Fn(&mut DEVPROPTYPE, Option<*mut u8>,
     (ask(&mut kind, Some(value.as_mut_ptr().cast()), &mut length) == CR_SUCCESS).then_some(value)
 }
 
-fn open(path: &HSTRING, access: u32) -> windows::core::Result<Owned<HANDLE>> {
+fn open_device(path: &HSTRING, access: u32) -> windows::core::Result<Owned<HANDLE>> {
     // SAFETY: a path, and a handle that is nobody else's.
     unsafe { Ok(Owned::new(CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None)?)) }
 }
@@ -383,12 +393,6 @@ impl Sizes {
             feature: sizes.FeatureReportByteLength.into(),
         })
     }
-}
-
-/// Whether this is Wine, which is how Steam runs a game of Windows's on another system.
-pub(super) fn is_wine() -> bool {
-    // SAFETY: names that end in a zero, and a library every program has.
-    unsafe { GetModuleHandleW(w!("ntdll.dll")).is_ok_and(|ntdll| GetProcAddress(ntdll, s!("wine_get_version")).is_some()) }
 }
 
 /// A device opened, on the thread that reads it.
@@ -432,7 +436,7 @@ fn started(result: windows::core::Result<()>) -> windows::core::Result<()> {
 
 impl Opened {
     fn new(path: &HSTRING) -> io::Result<Opened> {
-        let device = open(path, (GENERIC_READ | GENERIC_WRITE).0)?;
+        let device = open_device(path, (GENERIC_READ | GENERIC_WRITE).0)?;
         let sizes = Sizes::of(&device).ok_or(io::ErrorKind::InvalidData)?;
         Opened::of(device, sizes, path)
     }
@@ -554,7 +558,7 @@ mod tests {
         // SAFETY: a pipe of this test's own, and the other end of it.
         let (mut device, opened) = unsafe {
             let pipe = CreateNamedPipeW(&path, PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, 1024, 1024, 0, None);
-            let opened = open(&path, (GENERIC_READ | GENERIC_WRITE).0).unwrap();
+            let opened = open_device(&path, (GENERIC_READ | GENERIC_WRITE).0).unwrap();
             SetNamedPipeHandleState(*opened, Some(&PIPE_READMODE_MESSAGE), None, None).unwrap();
             (File::from_raw_handle(pipe.0), opened)
         };
@@ -582,7 +586,7 @@ mod tests {
     #[test]
     fn devices_are_listed() {
         for path in listed().unwrap() {
-            println!("{path}: {:?}, usage {:x?}", Node::of(&path).and_then(Node::id), open(&path, 0).ok().and_then(|device| Sizes::of(&device)).map(|sizes| sizes.usage));
+            println!("{path}: {:?}, usage {:x?}", Node::of(&path).and_then(Node::id), open_device(&path, 0).ok().and_then(|device| Sizes::of(&device)).map(|sizes| sizes.usage));
             // (Wine doesn't say what a device is a part of.)
             assert!(Node::of(&path).and_then(Node::id).is_some());
         }

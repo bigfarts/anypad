@@ -1,4 +1,5 @@
-//! Windows, macOS and Linux, one backend for the three. (Ported from SDL's joystick layer: LICENSE-SDL.txt.)
+//! The drivers for controllers, which Windows, macOS and Linux read through, and what runs them. (Ported from SDL's
+//! joystick layer: LICENSE-SDL.txt.)
 //!
 //! What a controller says over HID is the same on all of them, so each kind's driver is here once, in [`hid`]. A
 //! system's own module lists and opens its HID devices, and reads the interfaces of its own it has for joysticks, whose
@@ -6,53 +7,39 @@
 //! [`usb`]. Each device has a thread, which tells of it ([`reader`]), and [`roster`] makes gamepads of what they tell and
 //! numbers them, for those that have lights to show whose they are.
 
-#[cfg(all(test, target_os = "linux"))]
-mod emulated;
-mod hid;
+pub mod hid;
 mod makers;
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(test)]
-mod oracle;
-mod reader;
-mod roster;
-mod steam;
-mod usb;
-#[cfg(windows)]
-mod windows;
+pub mod reader;
+pub mod roster;
+pub mod steam;
+pub mod usb;
 
-#[cfg(target_os = "linux")]
-use linux as system;
-#[cfg(target_os = "macos")]
-use macos as system;
-#[cfg(windows)]
-use windows as system;
-
-use super::Backend;
+use crate::platform::Backend;
 use crate::{Error, Event};
 use reader::{Reader, Told};
 use roster::Roster;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use steam::Steam;
 
 pub struct Gamepads {
-    roster: Roster,
+    pub roster: Roster,
     told: Arc<Told>,
     /// What keeps the threads reading, till this is dropped.
     wanting: Option<Arc<()>>,
 }
 
-impl Backend for Gamepads {
-    fn open() -> Result<Self, Error> {
+impl Gamepads {
+    /// Those the system's own part hands the reader, with `watch`.
+    pub fn open(watch: impl FnOnce(Arc<Reader>) -> io::Result<()>) -> Result<Gamepads, Error> {
         let (reader, told, wanting) = Reader::new(Steam::here());
-        let reader = Arc::new(reader);
-        system::watch(reader.clone()).and_then(|()| usb::watch(reader)).map_err(|why| Error(format!("watching for gamepads: {why}")))?;
+        watch(Arc::new(reader)).map_err(|why| Error(format!("watching for gamepads: {why}")))?;
         Ok(Gamepads { roster: Roster::default(), told, wanting: Some(wanting) })
     }
+}
 
+impl Backend for Gamepads {
     fn poll(&mut self) -> Vec<Event> {
         let told = self.told.take();
         if !told.is_empty() {

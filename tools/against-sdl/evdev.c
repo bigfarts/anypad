@@ -1,5 +1,5 @@
 /* What SDL makes of Linux's event devices: it says so after every line it is told. The devices are
-   src/platform/desktop/linux/evdev/against_sdl.rs's. */
+   src/platform/linux/evdev/against_sdl.rs's. */
 #include "events.h"
 
 int main(void)

@@ -4,13 +4,13 @@
 
 use super::{DRIVERS, Half, Info, SETTLES};
 use crate::devices::PadType;
-use crate::platform::desktop::reader::{Changed, Line, News, Reader};
+use crate::drivers::reader::{Changed, Line, News, Reader};
 use crate::pads::Pad;
 use std::io;
 use std::time::{Duration, Instant};
 
 /// A HID device opened, on the thread that reads it.
-pub(in crate::platform::desktop) trait Device {
+pub trait Device {
     /// Wait for an input report, for so long at most. It starts with its number only if the device numbers them. An
     /// error is for good: the device is gone.
     fn read(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>>;
@@ -51,7 +51,7 @@ pub(super) struct Controller<'a> {
 }
 
 /// The system's own way to read a device that is none of the drivers' here, if it has one.
-pub(in crate::platform::desktop) type Otherwise<D> = Box<dyn FnOnce(D, &Line) + Send>;
+pub type Otherwise<D> = Box<dyn FnOnce(D, &Line) + Send>;
 
 /// How often a thread that waits looks whether it is still wanted. One whose controller says only what is new waits no
 /// longer either, to see whose it is now.
@@ -225,8 +225,8 @@ impl Reader {
 #[cfg(test)]
 pub(super) mod bench {
     use super::*;
-    use crate::platform::desktop::reader::Told;
-    use crate::platform::desktop::steam::Steam;
+    use crate::drivers::reader::Told;
+    use crate::drivers::steam::Steam;
     use std::collections::{HashMap, VecDeque};
     use std::sync::Arc;
     use std::sync::mpsc::{Receiver, Sender, channel};
@@ -416,9 +416,9 @@ mod tests {
     use super::*;
     use crate::Button;
     use crate::devices::{UsbId};
-use crate::platform::desktop::roster::Twins;
+use crate::drivers::roster::Twins;
     use crate::devices::ids::*;
-    use crate::platform::desktop::steam::Steam;
+    use crate::drivers::steam::Steam;
     use std::sync::mpsc::channel;
 
     #[test]

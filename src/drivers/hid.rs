@@ -19,13 +19,13 @@ mod xbox360;
 mod xbox_one;
 
 #[cfg(all(test, target_os = "linux"))]
-pub(super) use controller::bench::answer;
-pub(super) use controller::Device;
+pub use controller::bench::answer;
+pub use controller::Device;
 #[cfg(not(target_os = "linux"))]
-pub(super) use controller::Otherwise;
+pub use controller::Otherwise;
 #[cfg(target_os = "linux")]
-pub(super) use descriptor::usages;
-pub(super) use switch::Half;
+pub use descriptor::usages;
+pub use switch::Half;
 
 use crate::devices::{self, PadType, UsbId};
 use crate::devices::ids::*;
@@ -78,7 +78,7 @@ const QUIET: Duration = Duration::from_millis(500);
 
 /// A HID device, as its system lists it.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Info {
+pub struct Info {
     pub id: UsbId,
     pub version: u16,
     pub bluetooth: bool,
@@ -149,7 +149,7 @@ pub fn pad_type_by_interface(vendor: u16, interface: Option<u8>, class: (u8, u8,
     }
 }
 
-pub(super) fn is_joystick((page, usage): Usage) -> bool {
+pub fn is_joystick((page, usage): Usage) -> bool {
     page == USAGEPAGE_GENERIC_DESKTOP && matches!(usage, USAGE_GENERIC_JOYSTICK | USAGE_GENERIC_GAMEPAD | USAGE_GENERIC_MULTIAXISCONTROLLER)
 }
 
@@ -220,13 +220,13 @@ fn address(bytes: impl IntoIterator<Item = u8>) -> String {
 
 /// An Xbox One controller's hello, and what it answers when it is asked what it is.
 #[cfg(all(test, target_os = "linux"))]
-pub(super) fn gip_says() -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+pub fn gip_says() -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
     (gip::tests::hello([1, 2]), gip::tests::says_it_is("Windows.Xbox.Input.Gamepad", &[]))
 }
 
 /// What Linux says the reports of one over Bluetooth have.
 #[cfg(all(test, target_os = "linux"))]
-pub(super) fn described_xbox_one() -> Vec<u8> {
+pub fn described_xbox_one() -> Vec<u8> {
     against_sdl::described_xbox_one()
 }
 

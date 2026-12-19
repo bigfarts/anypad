@@ -8,10 +8,12 @@ mod iokit;
 #[rustfmt::skip]
 mod mappings;
 
-use super::hid::{Device, Info};
+use crate::drivers::hid::{Device, Info};
 use crate::devices::ids::*;
-use super::reader::Reader;
-use super::usb::Commands;
+use crate::drivers::reader::Reader;
+use crate::Error;
+use crate::drivers::usb::{self, Commands};
+use nusb::DeviceInfo;
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFRunLoop, CFRunLoopMode, CFRunLoopRunResult, CFString, kCFRunLoopDefaultMode};
 use objc2_io_kit::{
     IOHIDDevice, IOHIDManager, IOHIDReportType, IOObjectConformsTo, IOObjectRelease, IOObjectRetain, IORegistryEntrySearchCFProperty, IOReturn,
@@ -25,11 +27,21 @@ use std::ptr::{NonNull, null_mut};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub use crate::drivers::Gamepads;
+
+/// Start reading gamepads.
+pub fn open() -> Result<Gamepads, Error> {
+    Gamepads::open(|reader| {
+        watch(reader.clone())?;
+        usb::watch(reader, settle)
+    })
+}
+
 /// How often the thread that finds devices looks whether it is wanted.
 const LOOKS: Duration = Duration::from_secs(1);
 
 /// Hand `reader` every HID device, the ones attached and then each that comes.
-pub(super) fn watch(reader: Arc<Reader>) -> io::Result<()> {
+fn watch(reader: Arc<Reader>) -> io::Result<()> {
     game_controller::watch(reader.clone());
     std::thread::Builder::new().name("anypad devices".into()).spawn(move || {
         let Some(run_loop) = CFRunLoop::current() else { return };
@@ -153,8 +165,8 @@ impl Drop for Service {
 
 /// Wait till the system has its own driver for a device it has just found, if it has one. The device is the one with
 /// this id in its registry.
-pub(super) fn settle(id: u64) {
-    let Ok(id) = i64::try_from(id) else { return };
+fn settle(device: &DeviceInfo) {
+    let Ok(id) = i64::try_from(device.registry_entry_id()) else { return };
     let this = CFDictionary::from_slices(&[&*CFString::from_static_str("IORegistryEntryID")], &[&*CFNumber::new_i64(id)]);
     // SAFETY: a dictionary of the kind this takes, which names the one service.
     let service = Service(unsafe { IOServiceGetMatchingService(0, Some(CFRetained::from(this.as_opaque()))) });

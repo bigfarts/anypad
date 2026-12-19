@@ -48,12 +48,13 @@ pub struct Gamepads {
     told: bool,
 }
 
-impl Backend for Gamepads {
-    fn open() -> Result<Self, Error> {
-        navigator().ok_or_else(|| Error("there is no window here to read gamepads through".into()))?;
-        Ok(Gamepads { pads: Pads::default(), listed: Vec::new(), told: false })
-    }
+/// Start reading gamepads.
+pub fn open() -> Result<Gamepads, Error> {
+    navigator().ok_or_else(|| Error("there is no window here to read gamepads through".into()))?;
+    Ok(Gamepads { pads: Pads::default(), listed: Vec::new(), told: false })
+}
 
+impl Backend for Gamepads {
     fn poll(&mut self) -> Vec<Event> {
         let Some(Ok(list)) = navigator().map(|n| n.get_gamepads()) else { return Vec::new() };
         // (A slot whose pad is gone is null.)

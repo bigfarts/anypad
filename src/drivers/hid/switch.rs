@@ -29,7 +29,7 @@ fn may_be(info: &Info, pad_type: PadType) -> bool {
 
 /// Which Joy-Con one is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::platform::desktop) enum Half {
+pub enum Half {
     Left,
     Right,
 }

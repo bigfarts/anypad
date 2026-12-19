@@ -1,6 +1,6 @@
 /* What SDL makes of macOS's joysticks and of its GameController framework's: it says so after every line it is told.
    There are none attached. The lines say what IOKit and the framework have, and the functions and classes of theirs
-   that SDL uses for that are here. The devices are src/platform/desktop/macos/against_sdl.rs's. */
+   that SDL uses for that are here. The devices are src/platform/macos/against_sdl.rs's. */
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
 #import <IOKit/hid/IOHIDLib.h>

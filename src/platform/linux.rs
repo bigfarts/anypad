@@ -2,14 +2,17 @@
 //! in [`evdev`]. The kernel says what there is to know of each in `/sys`, and a new one, or one this may read from now
 //! on, changes something in `/dev`.
 
+#[cfg(test)]
+mod emulated;
 mod evdev;
 #[rustfmt::skip]
 mod mappings;
 
-use super::hid::{Device, Info, usages};
+use crate::drivers::hid::{Device, Info, usages};
 use crate::devices::ids::*;
-use super::reader::Reader;
-use super::usb::Commands;
+use crate::drivers::reader::Reader;
+use crate::Error;
+use crate::drivers::usb::{self, Commands};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Access, access, inotify};
 use rustix::io::Errno;
@@ -25,6 +28,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use crate::drivers::Gamepads;
+
+/// Start reading gamepads.
+pub fn open() -> Result<Gamepads, Error> {
+    Gamepads::open(|reader| {
+        watch(reader.clone())?;
+        usb::watch(reader, |_| {})
+    })
+}
+
 /// How often the thread that finds devices looks whether it is wanted.
 const LOOKS: Duration = Duration::from_secs(1);
 
@@ -32,7 +45,7 @@ const LOOKS: Duration = Duration::from_secs(1);
 const SETTLES: Duration = Duration::from_millis(10);
 
 /// Hand `reader` every device, the ones attached and then each that comes.
-pub(super) fn watch(reader: Arc<Reader>) -> io::Result<()> {
+fn watch(reader: Arc<Reader>) -> io::Result<()> {
     let changes = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)?;
     // (Who may read a device is set some time after it is there.)
     let what = inotify::WatchFlags::CREATE | inotify::WatchFlags::ATTRIB | inotify::WatchFlags::DELETE;

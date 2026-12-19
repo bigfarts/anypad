@@ -4,14 +4,14 @@
 use super::mappings::IOKIT;
 use super::{LOOKS, Opened, game_controller, number};
 use crate::devices::{self, Kind};
-use crate::platform::desktop::roster::Twins;
+use crate::drivers::roster::Twins;
 use crate::mapping::guid::{Guid, bus};
-use crate::platform::desktop::hid::{Device, Info, Otherwise, is_joystick};
+use crate::drivers::hid::{Device, Info, Otherwise, is_joystick};
 use crate::devices::ids::*;
 use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::mapping::numbered::{HIGH, LOW, Numbered};
-use crate::platform::desktop::reader::{Line, News, Reader};
-use crate::platform::desktop::steam::Labels;
+use crate::drivers::reader::{Line, News, Reader};
+use crate::drivers::steam::Labels;
 use objc2_core_foundation::{CFArray, CFRetained};
 use objc2_io_kit::{IOHIDDevice, IOHIDElement, IOHIDElementType, kIOReturnSuccess};
 use std::collections::HashSet;

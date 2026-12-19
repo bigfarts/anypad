@@ -46,11 +46,12 @@ pub struct Gamepads {
     attached: Vec<i32>,
 }
 
-impl Backend for Gamepads {
-    fn open() -> Result<Self, Error> {
-        Ok(Gamepads { pads: Pads::default(), listed: None, attached: Vec::new() })
-    }
+/// Start reading gamepads.
+pub fn open() -> Result<Gamepads, Error> {
+    Ok(Gamepads { pads: Pads::default(), listed: None, attached: Vec::new() })
+}
 
+impl Backend for Gamepads {
     fn poll(&mut self) -> Vec<Event> {
         let handed = std::mem::take(&mut *HANDED.lock().unwrap_or_else(|e| e.into_inner()));
         for input in handed {

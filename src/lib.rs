@@ -31,11 +31,15 @@
 //!
 //! A browser and a phone have no more buttons than [`Button::Guide`] and those before it and the d-pad's.
 
-// (A browser and a phone use less of it.)
+#[cfg(desktop)]
+mod drivers;
+// (A browser and a phone use less of these.)
 #[cfg_attr(not(desktop), allow(dead_code))]
 mod devices;
 #[cfg_attr(not(desktop), allow(dead_code))]
 mod mapping;
+#[cfg(test)]
+mod oracle;
 mod pads;
 mod platform;
 
@@ -54,7 +58,7 @@ pub struct Gamepads(platform::Gamepads);
 impl Gamepads {
     /// Start reading gamepads.
     pub fn new() -> Result<Gamepads, Error> {
-        platform::Gamepads::open().map(Gamepads)
+        platform::open().map(Gamepads)
     }
 
     /// What happened since the last poll, in order. Every pad says [`EventKind::Connected`] before anything else,

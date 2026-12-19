@@ -8,12 +8,12 @@ use super::iokit::{Element, Elements, NACON_UNLIMITED, mapping};
 use super::mappings::IOKIT;
 use crate::platform::apple::mappings::GAME_CONTROLLER;
 use crate::devices::{Kind, kind};
-use crate::platform::desktop::hid::Info;
+use crate::drivers::hid::Info;
 use crate::devices::ids::*;
 use crate::mapping::numbered::Numbered;
-use crate::platform::desktop::oracle::{Dice, Differ, Oracle, named, needs, state};
-use crate::platform::desktop::reader::Reader;
-use crate::platform::desktop::steam::Steam;
+use crate::oracle::{Dice, Differ, Oracle, named, needs, state};
+use crate::drivers::reader::Reader;
+use crate::drivers::steam::Steam;
 use std::collections::HashSet;
 
 /// A HID device: what it is, and each element's type, ends and value, and which it is a child of.

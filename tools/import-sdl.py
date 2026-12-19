@@ -63,11 +63,11 @@ def text(name):
 
 # The mapping database: a table for each interface this library reads through a mapping, with its system.
 TABLES = {
-    "ifdef SDL_JOYSTICK_DINPUT": ("platform/desktop/windows", "DIRECT_INPUT", "DirectInput's"),
-    "ifdef SDL_JOYSTICK_XINPUT": ("platform/desktop/windows", "XINPUT", "XInput's, which is the same for every one"),
-    "ifdef SDL_PLATFORM_MACOS": ("platform/desktop/macos", "IOKIT", "IOKit's"),
+    "ifdef SDL_JOYSTICK_DINPUT": ("platform/windows", "DIRECT_INPUT", "DirectInput's"),
+    "ifdef SDL_JOYSTICK_XINPUT": ("platform/windows", "XINPUT", "XInput's, which is the same for every one"),
+    "ifdef SDL_PLATFORM_MACOS": ("platform/macos", "IOKIT", "IOKit's"),
     "ifdef SDL_JOYSTICK_MFI": ("platform/apple", "GAME_CONTROLLER", "GameController's"),
-    "if defined(SDL_JOYSTICK_LINUX) || defined(SDL_PLATFORM_OPENBSD)": ("platform/desktop/linux", "EVDEV", "evdev's"),
+    "if defined(SDL_JOYSTICK_LINUX) || defined(SDL_PLATFORM_OPENBSD)": ("platform/linux", "EVDEV", "evdev's"),
 }
 BUTTONS = {
     "a": "South", "b": "East", "x": "West", "y": "North", "back": "Back", "guide": "Guide", "start": "Start",
@@ -239,7 +239,7 @@ if len(lists) != 2:
     sys.exit(f"makers: {len(lists)} lists")
 makers = [rows_of(f"{console} makers", rows, r"^\s*0x(\w+),") for console, rows in zip(("Xbox 360", "Xbox One"), lists)]
 same("makers", sum(map(len, makers)), len(re.findall(r"^\s*0x\w+,", source, re.M)))
-write("platform/desktop/makers", "Whose controllers may speak Xbox's protocols", "SDL_hidapijoystick.c", "\n".join(
+write("drivers/makers", "Whose controllers may speak Xbox's protocols", "SDL_hidapijoystick.c", "\n".join(
     f"/// The {console}'s.\npub static {list}: &[u16] = &[\n"
     + "".join(commented(f"0x{id.lower()},", *said) for (id,), *said in rows) + "];\n"
     for console, list, rows in zip(("Xbox 360", "Xbox One"), ("XBOX_360", "XBOX_ONE"), makers)))

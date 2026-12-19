@@ -64,7 +64,7 @@ impl Steam {
         let steam = Steam::told(|name| std::env::var(name).ok());
         // (In Proton there are only the controllers that are the game's, and its own have other ids.)
         #[cfg(windows)]
-        if steam.gives_its_own && super::windows::is_wine() {
+        if steam.gives_its_own && is_wine() {
             return Steam { taken: Vec::new(), left: Vec::new(), ..steam };
         }
         steam
@@ -100,6 +100,15 @@ impl Steam {
 fn usb_ids(list: &str) -> Vec<UsbId> {
     let id = |text: &str| u16::from_str_radix(text.trim().strip_prefix("0x")?, 16).ok();
     list.split(',').filter_map(|device| device.split_once('/')).filter_map(|(vendor, product)| Some((id(vendor)?, id(product)?))).collect()
+}
+
+/// Whether this is Wine, which is how Steam runs a game of Windows's on another system.
+#[cfg(windows)]
+fn is_wine() -> bool {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::core::{s, w};
+    // SAFETY: names that end in a zero, and a library every program has.
+    unsafe { GetModuleHandleW(w!("ntdll.dll")).is_ok_and(|ntdll| GetProcAddress(ntdll, s!("wine_get_version")).is_some()) }
 }
 
 #[cfg(test)]

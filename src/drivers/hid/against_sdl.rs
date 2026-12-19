@@ -6,7 +6,7 @@ use super::controller::bench::{Bench, Script, hex};
 use super::gip::tests::{CAN_SAY_WHEN, CAN_SHARE, CLASS, hello, packet, says_it_is};
 use super::switch::tests::{answers, owners, pack};
 use super::*;
-use crate::platform::desktop::oracle::{Dice, Oracle, State, state};
+use crate::oracle::{Dice, Oracle, State, state};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 

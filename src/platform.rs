@@ -1,34 +1,41 @@
-//! Each system's gamepads, all behind one [`Backend`]: the module for the target is the one built, as [`Gamepads`].
+//! Each system's gamepads, all behind one [`Backend`]: the module for the target is the one built, and [`open`] gives its
+//! [`Gamepads`]. What systems share is beside this: the desktops read through [`crate::drivers`].
 
-use crate::{Error, Event};
+use crate::Event;
 
 /// A system's gamepads.
-pub(crate) trait Backend: Sized {
-    fn open() -> Result<Self, Error>;
-
+pub(crate) trait Backend {
     /// What changed since the last poll, in order.
     fn poll(&mut self) -> Vec<Event>;
 }
 
-#[cfg(any(ios, target_os = "macos"))]
-mod apple;
-#[cfg(desktop)]
-mod desktop;
-#[cfg(web)]
-mod web;
-// (On the desktop these are for their tests: Android's map of keys and axes, and iOS's framework, which is macOS's
-// too.)
+// (Android's and iOS's are built for the tests of a desktop too.)
 #[cfg(any(android, test))]
 #[cfg_attr(not(android), allow(dead_code))]
 mod android;
+#[cfg(any(ios, target_os = "macos"))]
+mod apple;
 #[cfg(any(ios, all(test, target_os = "macos")))]
+#[cfg_attr(not(ios), allow(dead_code))]
 mod ios;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(web)]
+mod web;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(android)]
-pub(crate) use android::Gamepads;
-#[cfg(desktop)]
-pub(crate) use desktop::Gamepads;
+pub(crate) use android::{Gamepads, open};
 #[cfg(ios)]
-pub(crate) use ios::Gamepads;
+pub(crate) use ios::{Gamepads, open};
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{Gamepads, open};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{Gamepads, open};
 #[cfg(web)]
-pub(crate) use web::Gamepads;
+pub(crate) use web::{Gamepads, open};
+#[cfg(windows)]
+pub(crate) use windows::{Gamepads, open};

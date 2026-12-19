@@ -6,12 +6,12 @@
 use super::mappings::DIRECT_INPUT;
 use super::{direct_input, xinput};
 use crate::devices::{self, System};
-use crate::platform::desktop::hid::Info;
+use crate::drivers::hid::Info;
 use crate::devices::ids::*;
 use crate::mapping::Mapping;
-use crate::platform::desktop::oracle::{Dice, Differ, Oracle, named, needs, state};
-use crate::platform::desktop::reader::{News, Reader, Told};
-use crate::platform::desktop::steam::Steam;
+use crate::oracle::{Dice, Differ, Oracle, named, needs, state};
+use crate::drivers::reader::{News, Reader, Told};
+use crate::drivers::steam::Steam;
 use crate::pads::Pad;
 use crate::{Axis, Button, EventKind};
 use std::ffi::{CString, c_char};

@@ -10,7 +10,7 @@ use crate::Event;
 use crate::pads::{Pad, Pads};
 
 #[derive(Default)]
-pub(super) struct Roster {
+pub struct Roster {
     pads: Pads<Made>,
     /// Every controller with a driver, in the order they came.
     controllers: Vec<Controller>,

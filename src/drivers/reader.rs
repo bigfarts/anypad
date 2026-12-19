@@ -2,26 +2,26 @@
 //! [`super::Gamepads`], which takes what they tell whenever the game polls, and tells them whose each controller is.
 
 use crate::devices::{self, PadType, System, UsbId};
-use crate::platform::desktop::roster::Twins;
+use crate::drivers::roster::Twins;
 use super::hid::Half;
-use crate::platform::desktop::steam::Steam;
+use crate::drivers::steam::Steam;
 use crate::pads::Pad;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 /// Which controller it is: its device's number, which no other has, and which it is of the device's own.
-pub(super) type Key = (u64, u8);
+pub type Key = (u64, u8);
 
 /// What [`super::Gamepads`] is told of a controller.
 #[derive(Debug)]
-pub(super) struct Sent {
+pub struct Sent {
     pub key: Key,
     pub news: News,
 }
 
 #[derive(Debug, PartialEq)]
-pub(super) enum News {
+pub enum News {
     /// A HID driver may be the one for this device, and is about to see.
     Tried { id: UsbId, pad_type: PadType },
     /// It is. The controller may not be there yet, if the device is a dongle.
@@ -39,7 +39,7 @@ pub(super) enum News {
 
 /// What the threads and [`super::Gamepads`] tell each other.
 #[derive(Debug, Default)]
-pub(super) struct Told {
+pub struct Told {
     /// What hasn't been taken yet, in order.
     news: Mutex<Vec<Sent>>,
     /// Which player's each controller is, from 0.
@@ -83,7 +83,7 @@ impl Told {
 }
 
 /// What every device found is handed to.
-pub(super) struct Reader {
+pub struct Reader {
     pub steam: Steam,
     told: Arc<Told>,
     wanted: Weak<()>,
@@ -114,7 +114,7 @@ impl Reader {
 }
 
 /// What a device's thread tells by. The device has gone when this is dropped.
-pub(super) struct Line {
+pub struct Line {
     key: u64,
     told: Arc<Told>,
     wanted: Weak<()>,
@@ -154,7 +154,7 @@ impl Line {
 }
 
 /// See [`Line::changed`].
-pub(super) struct Changed(Arc<Told>);
+pub struct Changed(Arc<Told>);
 
 impl Drop for Changed {
     fn drop(&mut self) {

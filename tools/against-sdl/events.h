@@ -54,6 +54,20 @@ static void answer(void)
     fflush(stdout);
 }
 
+/* What the gamepad is: its id for mappings, its vendor, its product, its type and its name. */
+static inline void about(void)
+{
+    char id[33] = "";
+    if (!pad) {
+        puts("-");
+    } else {
+        SDL_GUIDToString(SDL_GetGamepadGUIDForID(SDL_GetGamepadID(pad)), id, sizeof(id));
+        printf("%s\t%x\t%x\t%s\t%s\n", id, SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad),
+               SDL_GetGamepadStringForType(SDL_GetGamepadType(pad)), SDL_GetJoystickName(SDL_GetGamepadJoystick(pad)));
+    }
+    fflush(stdout);
+}
+
 static bool start(void)
 {
     /* (No device here has a HID driver of SDL's.) */
