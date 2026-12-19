@@ -538,6 +538,28 @@ fn a_controller_there_is_twice() {
     event(&mut gamepads, EventKind::Disconnected);
 }
 
+/// The kernel has its joystick a moment before its HID node. One that comes just as the reading starts is there once all
+/// the same.
+#[test]
+#[ignore = "needs Linux as root: tools/in-linux.sh"]
+fn a_controller_comes_as_reading_starts() {
+    let _turn = turn();
+    let twice: Vec<_> = (0..40)
+        .filter_map(|round| {
+            let paired = Paired::new((VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_S_REV2_BLUETOOTH), "Xbox Wireless Controller", &described_xbox_one(), Vec::new());
+            std::thread::sleep(Duration::from_micros(round * 50));
+            let mut gamepads = Gamepads::open().unwrap();
+            event(&mut gamepads, EventKind::Connected);
+            std::thread::sleep(Duration::from_millis(60));
+            let more: Vec<_> = gamepads.poll().into_iter().map(|event| event.kind).collect();
+            drop(paired);
+            event(&mut gamepads, EventKind::Disconnected);
+            (!more.is_empty()).then_some((round, more))
+        })
+        .collect();
+    assert!(twice.is_empty(), "{} of 40 came twice: {twice:?}", twice.len());
+}
+
 /// The first Steam Controller over Bluetooth. Its answers come with their number twice or without it, by BlueZ's version.
 #[test]
 #[ignore = "needs Linux as root: tools/in-linux.sh"]

@@ -62,6 +62,11 @@ pub(super) fn watch(reader: Arc<Reader>) -> io::Result<()> {
 /// Hand `reader` the devices that aren't `here` yet. (The second is its node's own number, which tells it from one that
 /// had its name before.)
 fn look(reader: &Reader, [hid, joysticks]: &mut [HashSet<Node>; 2]) {
+    // (The HID node of a controller comes after its joystick's. So of every joystick there is now, it is there too.)
+    let nodes = new_nodes("/dev/input", b"event", joysticks);
+    if !nodes.is_empty() {
+        std::thread::sleep(SETTLES);
+    }
     for node in new_nodes("/dev", b"hidraw", hid) {
         let path = Path::new("/dev").join(&node.0);
         if access(&path, Access::READ_OK | Access::WRITE_OK).is_err() {
@@ -74,7 +79,6 @@ fn look(reader: &Reader, [hid, joysticks]: &mut [HashSet<Node>; 2]) {
         hid.insert(node);
     }
     // (After the HID devices, so it is known which of these are read there.)
-    let nodes = new_nodes("/dev/input", b"event", joysticks);
     let closed = evdev::attach(reader, nodes.iter().map(|(name, _)| name.clone()).collect());
     joysticks.extend(nodes.into_iter().filter(|(name, _)| !closed.contains(name)));
 }
