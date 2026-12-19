@@ -499,6 +499,45 @@ fn a_controller_over_bluetooth() {
     event(&mut gamepads, EventKind::Disconnected);
 }
 
+/// The kernel has a joystick for a HID device too. It is left alone while the device is read here, and read where that
+/// can't be.
+#[test]
+#[ignore = "needs Linux as root: tools/in-linux.sh"]
+fn a_controller_there_is_twice() {
+    let _turn = turn();
+    let nodes = |folder: &str, start: &str| -> Vec<_> {
+        let names = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|node| node.path());
+        names.filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(start))).collect()
+    };
+    let before = nodes("/dev", "hidraw");
+    let paired = Paired::new((VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_S_REV2_BLUETOOTH), "Xbox Wireless Controller", &described_xbox_one(), Vec::new());
+    let hid = soon("its HID node", || nodes("/dev", "hidraw").into_iter().find(|node| !before.contains(node)));
+    soon("its joystick", || (!nodes("/dev/input", "js").is_empty()).then_some(()));
+    // (Long enough for every device there is.)
+    let found = || {
+        let (mut gamepads, until, mut events) = (Gamepads::open().unwrap(), Instant::now() + Duration::from_millis(400), Vec::new());
+        while Instant::now() < until {
+            events.extend(gamepads.poll());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (gamepads, events.into_iter().map(|event| event.kind).collect::<Vec<_>>())
+    };
+    let mut report = [0; 17];
+    (report[0], report[14]) = (1, 0x01);
+    [2, 4, 6, 8].into_iter().for_each(|middle| report[middle] = 0x80);
+
+    let (gamepads, events) = found();
+    assert_eq!((events, gamepads.roster.joysticks()), (vec![EventKind::Connected], 1));
+    drop(gamepads);
+    std::fs::remove_file(hid).unwrap();
+    let (mut gamepads, events) = found();
+    assert_eq!((events, gamepads.roster.joysticks()), (vec![EventKind::Connected], 1));
+    paired.says(&report);
+    event(&mut gamepads, EventKind::Pressed(Button::South));
+    drop(paired);
+    event(&mut gamepads, EventKind::Disconnected);
+}
+
 /// The first Steam Controller over Bluetooth. Its answers come with their number twice or without it, by BlueZ's version.
 #[test]
 #[ignore = "needs Linux as root: tools/in-linux.sh"]

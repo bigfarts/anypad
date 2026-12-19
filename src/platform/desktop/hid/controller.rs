@@ -4,12 +4,9 @@
 
 use super::{DRIVERS, Half, Info, SETTLES};
 use crate::platform::desktop::devices::{self, PadType, System};
-use crate::platform::desktop::steam::Steam;
+use crate::platform::desktop::reader::{Line, News, Reader};
 use crate::platform::pads::Pad;
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 /// A HID device opened, on the thread that reads it.
@@ -37,40 +34,16 @@ pub(in crate::platform::desktop) trait Device {
     }
 }
 
-/// Which controller it is: its device's number, which no other has, and which it is of the device's own.
-pub(in crate::platform::desktop) type Key = (u64, u8);
-
-/// What [`super::super::Gamepads`] is told of a controller.
-#[derive(Debug)]
-pub(in crate::platform::desktop) struct Sent {
-    pub key: Key,
-    pub news: News,
-}
-
-#[derive(Debug, PartialEq)]
-pub(in crate::platform::desktop) enum News {
-    /// There is a driver for the device. Its controller may not be there yet, if it is a dongle.
-    Found { bluetooth: bool, serial: String, half: Option<Half> },
-    /// The controller is there, and this is what it holds.
-    Holds(Pad),
-    /// The controller has gone, and the device it was on hasn't.
-    Away,
-    /// The device has gone, and every controller on it.
-    Gone,
-}
-
 /// The device has gone, or nobody wants to hear of it any more: the driver is through.
 #[derive(Debug)]
 pub(super) struct Gone;
 
 /// A controller, as its driver has it.
 pub(super) struct Controller {
-    key: u64,
     pub info: Info,
     pub pad_type: PadType,
     device: Box<dyn Device>,
-    sent: Sender<Sent>,
-    wanted: Weak<()>,
+    line: Line,
     found: bool,
 }
 
@@ -81,7 +54,7 @@ impl Controller {
     /// Wait for a report that says something wanted, for so long at most. The others are left.
     pub fn hear<T>(&mut self, wait: Duration, mut said: impl FnMut(&[u8]) -> Option<T>) -> Result<Option<T>, Gone> {
         let until = self.device.now().checked_add(wait);
-        while self.wanted.strong_count() > 0 {
+        while self.line.wanted() {
             let left = until.map_or(LOOKS, |until| until.saturating_duration_since(self.device.now()));
             match self.device.read(left.min(LOOKS)).map_err(|_| Gone)? {
                 Some(report) => {
@@ -139,13 +112,13 @@ impl Controller {
 
     pub fn found_half(&mut self, serial: Option<String>, half: Option<Half>) {
         self.found = true;
-        self.tell(0, News::Found { bluetooth: self.info.bluetooth, serial: plain(serial.as_ref().unwrap_or(&self.info.serial)), half });
+        self.line.tell(0, News::Found { bluetooth: self.info.bluetooth, serial: plain(serial.as_ref().unwrap_or(&self.info.serial)), half });
     }
 
     /// The same for a device that has so many controllers.
     pub fn found_several(&mut self, controllers: u8) {
         self.found = true;
-        (0..controllers).for_each(|which| self.tell(which, News::Found { bluetooth: self.info.bluetooth, serial: String::new(), half: None }));
+        (0..controllers).for_each(|which| self.line.tell(which, News::Found { bluetooth: self.info.bluetooth, serial: String::new(), half: None }));
     }
 
     pub fn holds(&mut self, pad: Pad) {
@@ -154,7 +127,7 @@ impl Controller {
 
     /// What one of several holds.
     pub fn holds_in(&mut self, which: u8, pad: Pad) {
-        self.tell(which, News::Holds(pad));
+        self.line.tell(which, News::Holds(pad));
     }
 
     pub fn away(&mut self) {
@@ -163,12 +136,7 @@ impl Controller {
 
     /// One of several is away.
     pub fn away_in(&mut self, which: u8) {
-        self.tell(which, News::Away);
-    }
-
-    fn tell(&self, which: u8, news: News) {
-        // (If nobody wants it any more, this is about to end.)
-        let _ = self.sent.send(Sent { key: (self.key, which), news });
+        self.line.tell(which, News::Away);
     }
 
     /// Have the first driver that is the one for it read it, till it is gone.
@@ -181,39 +149,13 @@ impl Controller {
     }
 }
 
-impl Drop for Controller {
-    fn drop(&mut self) {
-        self.tell(0, News::Gone);
-    }
-}
-
 /// A serial number without what each system and controller puts between its digits.
 fn plain(serial: &str) -> String {
     serial.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase()
 }
 
-/// What every device found is handed to.
-pub(in crate::platform::desktop) struct Reader {
-    steam: Steam,
-    sent: Sender<Sent>,
-    wanted: Weak<()>,
-    /// How many devices there have been.
-    devices: AtomicU64,
-}
-
 impl Reader {
-    /// One, what its threads send, and what they go on for as long as it is kept.
-    pub fn new(steam: Steam) -> (Reader, Receiver<Sent>, Arc<()>) {
-        let (sent, receiver) = channel();
-        let wanting = Arc::new(());
-        (Reader { steam, sent, wanted: Arc::downgrade(&wanting), devices: AtomicU64::new(0) }, receiver, wanting)
-    }
-
-    pub fn wanted(&self) -> bool {
-        self.wanted.strong_count() > 0
-    }
-
-    /// Read a device just found, if it may be a controller. `open` runs on the thread that reads it.
+    /// Read a HID device just found, if it may be a controller. `open` runs on the thread that reads it.
     pub fn attach<D: Device + 'static>(&self, info: Info, open: impl FnOnce() -> io::Result<D> + Send + 'static) {
         let name = info.name();
         log::debug!("gamepad: a device: {name}, {:04x}:{:04x}, usages {:02x?}", info.id.0, info.id.1, info.usages);
@@ -224,21 +166,19 @@ impl Reader {
         if !DRIVERS.iter().any(|kind| (kind.may_be)(&info, pad_type)) {
             return;
         }
-        let (key, sent, wanted) = (self.devices.fetch_add(1, Ordering::Relaxed), self.sent.clone(), self.wanted.clone());
-        let thread = std::thread::Builder::new().name("anypad controller".into()).spawn(move || {
+        let line = self.line();
+        line.tell(0, News::Tried { id: info.id, pad_type });
+        line.thread(move |line| {
             std::thread::sleep(SETTLES);
             // (It may have been found, or have settled, after nobody wanted it.)
-            if wanted.strong_count() == 0 {
+            if !line.wanted() {
                 return;
             }
             match open() {
-                Ok(device) => Controller { key, info, pad_type, device: Box::new(device), sent, wanted, found: false }.run(),
+                Ok(device) => Controller { info, pad_type, device: Box::new(device), line, found: false }.run(),
                 Err(why) => log::warn!("gamepad: opening {name}: {why}"),
             }
         });
-        if let Err(why) = thread {
-            log::error!("gamepad: a thread for a controller: {why}");
-        }
     }
 }
 
@@ -247,7 +187,11 @@ impl Reader {
 #[cfg(test)]
 pub(super) mod bench {
     use super::*;
+    use crate::platform::desktop::reader::Told;
+    use crate::platform::desktop::steam::Steam;
     use std::collections::{HashMap, VecDeque};
+    use std::sync::Arc;
+    use std::sync::mpsc::{Receiver, Sender, channel};
 
     /// What the controller says when it is asked.
     #[derive(Default)]
@@ -341,7 +285,7 @@ pub(super) mod bench {
     pub struct Bench {
         steps: Sender<Step>,
         done: Receiver<()>,
-        sent: Receiver<Sent>,
+        told: Arc<Told>,
         writes: Receiver<Vec<u8>>,
         _wanting: Arc<()>,
         runs: bool,
@@ -358,14 +302,14 @@ pub(super) mod bench {
         /// till it is left.
         pub fn new(info: Info, script: Script, first: &[Vec<u8>]) -> Bench {
             let ((steps, to_do), (doing, done), (written, writes)) = (channel(), channel(), channel());
-            let (reader, sent, wanting) = Reader::new(Steam::default());
-            let (now, reports, wanted) = (Instant::now(), first.to_vec().into(), reader.wanted.clone());
+            let (reader, told, wanting) = Reader::new(Steam::default());
+            let (now, reports, line) = (Instant::now(), first.to_vec().into(), reader.line());
             let pad_type = info.pad_type();
             std::thread::spawn(move || {
                 let device = Scripted { script, reports, written, now, till: now, steps: to_do, done: doing };
-                Controller { key: 0, info, pad_type, device: Box::new(device), sent: reader.sent.clone(), wanted, found: false }.run();
+                Controller { info, pad_type, device: Box::new(device), line, found: false }.run();
             });
-            let mut bench = Bench { steps, done, sent, writes, _wanting: wanting, runs: true, written: Vec::new(), found: None, pad: None, pads: [None; 4] };
+            let mut bench = Bench { steps, done, told, writes, _wanting: wanting, runs: true, written: Vec::new(), found: None, pad: None, pads: [None; 4] };
             bench.catch_up();
             while bench.runs && bench.found.is_none() {
                 bench.wait(Duration::from_millis(1));
@@ -382,13 +326,14 @@ pub(super) mod bench {
         fn catch_up(&mut self) {
             self.runs = self.done.recv().is_ok();
             self.written.extend(self.writes.try_iter());
-            for sent in self.sent.try_iter() {
+            for sent in self.told.take() {
                 let pad = &mut self.pads[usize::from(sent.key.1)];
                 match sent.news {
                     News::Found { serial, half, .. } => self.found = Some((serial, half)),
                     News::Holds(held) => *pad = Some(held),
                     News::Away => *pad = None,
                     News::Gone => self.pads = [None; 4],
+                    News::Tried { .. } | News::Joystick { .. } => {}
                 }
             }
             self.pad = self.pads[0];
@@ -421,6 +366,8 @@ mod tests {
     use crate::Button;
     use crate::platform::desktop::devices::UsbId;
     use crate::platform::desktop::ids::*;
+    use crate::platform::desktop::steam::Steam;
+    use std::sync::mpsc::channel;
 
     #[test]
     fn a_controller_is_read_till_it_is_gone() {
@@ -473,10 +420,13 @@ mod tests {
     /// A thread ends soon after nobody wants it, though its controller stays and says nothing.
     #[test]
     fn a_thread_ends_when_it_is_not_wanted() {
-        let (reader, sent, wanting) = Reader::new(Steam::default());
+        let (reader, told, wanting) = Reader::new(Steam::default());
+        let wait = |wanted: fn(&News) -> bool| while !told.take().iter().any(|sent| wanted(&sent.news)) {
+            std::thread::sleep(Duration::from_millis(1));
+        };
         reader.attach(Info { id: STADIA, ..Info::default() }, || Ok(Silent));
-        assert!(matches!(sent.recv().unwrap().news, News::Found { .. }));
+        wait(|news| matches!(news, News::Found { .. }));
         drop((reader, wanting));
-        assert!(sent.iter().last().is_some_and(|last| last.news == News::Gone), "its end of the channel is closed");
+        wait(|news| *news == News::Gone);
     }
 }

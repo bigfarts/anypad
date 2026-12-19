@@ -4,6 +4,7 @@
 //! Each system's module has the ones known for it. One can come as a line of text too, which is how Steam gives a game
 //! its players' own: the device's [`Guid`], a name, and what gives what (`a:b0,dpup:h0.1,leftx:a0,`).
 
+use super::devices::lists;
 use super::guid::Guid;
 use crate::{Axis, Button};
 use std::borrow::Cow;
@@ -57,13 +58,18 @@ impl Mapping {
         let mut fields = line.trim().split(',');
         let id = fields.next()?.get(..32).filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit()))?;
         let _name = fields.next()?;
-        let (mut crc, mut binds, mut swapped) = (None, Vec::new(), None);
+        let id = Guid::parse(id);
+        let info = id.info();
+        const GAMECUBES: [Button; 4] = [Button::South, Button::West, Button::East, Button::North];
+        // (A GameCube controller's is by its labels unless it is said.)
+        let gamecubes = !line.contains(",hint:") && lists::GAMECUBE.contains(&(info.vendor, info.product));
+        let (mut crc, mut binds, mut swapped) = ((info.crc != 0).then_some(info.crc), Vec::new(), gamecubes.then_some(GAMECUBES));
         for (what, value) in fields.filter_map(|field| field.split_once(':')) {
             match (what, value) {
-                ("crc", crc16) => crc = u16::from_str_radix(crc16, 16).ok(),
+                ("crc", crc16) => crc = crc.or(u16::from_str_radix(crc16, 16).ok()),
                 // (With a `!` before them these say the mapping is by place already.)
                 ("hint", "SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1") => swapped = Some([Button::East, Button::South, Button::North, Button::West]),
-                ("hint", "SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1") => swapped = Some([Button::South, Button::West, Button::East, Button::North]),
+                ("hint", "SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1") => swapped = Some(GAMECUBES),
                 _ => binds.extend(Output::parse(what).zip(Input::parse(value))),
             }
         }
@@ -76,7 +82,7 @@ impl Mapping {
                 }
             }
         }
-        Some(Mapping { id: Guid::parse(id), crc, binds: binds.into() })
+        Some(Mapping { id: id.with_crc(0), crc, binds: binds.into() })
     }
 
     /// The mapping for a device, whose id has its name's CRC in it. One for its own version goes before one for
@@ -193,6 +199,16 @@ mod tests {
         let south = |hint: &str| Mapping::parse(&format!("{ID},A Pad,a:b0,hint:{hint}:=1,")).unwrap().binds[0].0;
         assert_eq!(south("SDL_GAMECONTROLLER_USE_BUTTON_LABELS"), Output::Press(Button::East));
         assert_eq!(south("!SDL_GAMECONTROLLER_USE_BUTTON_LABELS"), Output::Press(Button::South));
+        let gamecubes = |hint: &str| Mapping::parse(&format!("03000000790000004318000010010000,A Pad,b:b2,{hint}")).unwrap().binds[0].0;
+        assert_eq!(gamecubes(""), Output::Press(Button::West));
+        assert_eq!(gamecubes("hint:!SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1,"), Output::Press(Button::East));
+    }
+
+    /// The name's CRC may be in the id.
+    #[test]
+    fn an_id_may_have_a_name() {
+        let mapping = Mapping::parse("050067007e0500000620000001800000,A Pad,crc:0067,a:b9,").unwrap();
+        assert_eq!((mapping.id, mapping.crc), (Guid::parse("050000007e0500000620000001800000"), Some(0x67)));
     }
 
     /// Its own version and name, then its version, then its name, then neither; and nothing for another device.

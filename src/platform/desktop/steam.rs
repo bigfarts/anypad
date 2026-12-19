@@ -5,6 +5,7 @@
 
 use super::devices::UsbId;
 use super::mapping::Mapping;
+use std::path::PathBuf;
 
 #[derive(Debug, Default)]
 pub(super) struct Steam {
@@ -16,6 +17,25 @@ pub(super) struct Steam {
     pub left: Vec<UsbId>,
     /// Its players' own mappings.
     pub mappings: Vec<Mapping>,
+    /// What is behind its own gamepads.
+    pub behind: Behind,
+}
+
+/// The file where Steam says what is behind each of its own gamepads. It writes it anew when that changes.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Behind(Option<PathBuf>);
+
+impl Behind {
+    /// Whether the face buttons of one come by their labels, which they do for one of Nintendo's.
+    pub fn is_by_label(&self, slot: u32) -> bool {
+        self.0.as_ref().and_then(|file| std::fs::read_to_string(file).ok()).is_some_and(|said| is_by_label(&said, slot))
+    }
+}
+
+/// The same, by what is in the file: `[slot 0]`, and below it `type=switchpro` and other things.
+fn is_by_label(said: &str, slot: u32) -> bool {
+    let mut lines = said.lines().skip_while(|line| *line != format!("[slot {slot}]")).skip(1).take_while(|line| !line.starts_with('['));
+    lines.any(|line| matches!(line, "type=switchpro" | "type=joyconleft" | "type=joyconright" | "type=joyconpair"))
 }
 
 impl Steam {
@@ -30,6 +50,7 @@ impl Steam {
             taken: devices("SDL_GAMECONTROLLER_IGNORE_DEVICES"),
             left: devices("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"),
             mappings: value("SDL_GAMECONTROLLERCONFIG").iter().flat_map(|all| all.lines()).filter_map(Mapping::parse).collect(),
+            behind: Behind(value("SteamVirtualGamepadInfo").filter(|file| !file.is_empty()).map(PathBuf::from)),
         }
     }
 
@@ -64,6 +85,12 @@ mod tests {
         assert_eq!(steam.mappings.len(), 2);
         assert_eq!(steam.taken, [(0x054c, 0x0ce6), (0x28de, 0x1102)]);
         assert!(steam.has_taken((0x28de, 0x1102)) && !steam.has_taken((0x045e, 0x02ea)));
+    }
+
+    #[test]
+    fn nintendos_are_by_label() {
+        let said = "[slot 0]\nname=A Pad\nVID=0x045e\ntype=xbox360\n[slot 1]\nname=Another\ntype=switchpro\nhandle=2\n[slot 11]\ntype=ps5\n";
+        assert_eq!([0, 1, 2, 11].map(|slot| is_by_label(said, slot)), [false, true, false, false]);
     }
 
     #[test]

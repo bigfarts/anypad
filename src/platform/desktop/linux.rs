@@ -1,11 +1,14 @@
-//! Linux's own part: its HID devices, as `/dev/hidraw*` has them. The kernel says what there is to know of each in
-//! `/sys`, and a new one, or one this may read from now on, changes something in `/dev`.
+//! Linux's own part: its HID devices, as `/dev/hidraw*` has them, and what its own drivers make of controllers, which is
+//! in [`evdev`]. The kernel says what there is to know of each in `/sys`, and a new one, or one this may read from now
+//! on, changes something in `/dev`.
 
+mod evdev;
 #[rustfmt::skip]
 mod mappings;
 
-use super::hid::{Device, Info, Reader, usages};
+use super::hid::{Device, Info, usages};
 use super::ids::*;
+use super::reader::Reader;
 use super::usb::Commands;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Access, access, inotify};
@@ -25,23 +28,32 @@ use std::time::Duration;
 /// How often the thread that finds devices looks whether it is wanted.
 const LOOKS: Duration = Duration::from_secs(1);
 
-/// Hand `reader` every HID device, the ones attached and then each that comes.
+/// How long after a change there may be another: a controller has several nodes, and the one to read it by comes last.
+const SETTLES: Duration = Duration::from_millis(10);
+
+/// Hand `reader` every device, the ones attached and then each that comes.
 pub(super) fn watch(reader: Arc<Reader>) -> io::Result<()> {
     let changes = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)?;
     // (Who may read a device is set some time after it is there.)
-    inotify::add_watch(&changes, "/dev", inotify::WatchFlags::CREATE | inotify::WatchFlags::ATTRIB | inotify::WatchFlags::DELETE)?;
+    let what = inotify::WatchFlags::CREATE | inotify::WatchFlags::ATTRIB | inotify::WatchFlags::DELETE;
+    inotify::add_watch(&changes, "/dev", what)?;
     std::thread::Builder::new().name("anypad devices".into()).spawn(move || {
-        let mut here = HashSet::new();
-        look(&reader, &mut here);
+        let mut here = [HashSet::new(), HashSet::new()];
         while reader.wanted() {
-            match ready(&changes, LOOKS) {
-                Ok(false) => continue,
-                Ok(true) => {}
-                Err(why) => return log::error!("gamepad: watching for devices: {why}"),
+            // (This folder is there only while there is something in it. Watching it again changes nothing.)
+            let _ = inotify::add_watch(&changes, "/dev/input", what);
+            look(&reader, &mut here);
+            loop {
+                match ready(&changes, LOOKS) {
+                    Ok(true) => break,
+                    Ok(false) if reader.wanted() => {}
+                    Ok(false) => return,
+                    Err(why) => return log::error!("gamepad: watching for devices: {why}"),
+                }
             }
+            std::thread::sleep(SETTLES);
             // What has changed is looked up anew, whatever it says.
             while rustix::io::read(&changes, &mut [0; 4096]).is_ok_and(|read| read > 0) {}
-            look(&reader, &mut here);
         }
     })?;
     Ok(())
@@ -49,22 +61,33 @@ pub(super) fn watch(reader: Arc<Reader>) -> io::Result<()> {
 
 /// Hand `reader` the devices that aren't `here` yet. (The second is its node's own number, which tells it from one that
 /// had its name before.)
-fn look(reader: &Reader, here: &mut HashSet<(OsString, u64)>) {
-    let Ok(nodes) = fs::read_dir("/dev") else { return };
-    let nodes = nodes.flatten().map(|node| (node.file_name(), node.ino())).filter(|(name, _)| name.as_bytes().starts_with(b"hidraw"));
-    let now: HashSet<_> = nodes.collect();
-    here.retain(|node| now.contains(node));
-    for node in now {
+fn look(reader: &Reader, [hid, joysticks]: &mut [HashSet<Node>; 2]) {
+    for node in new_nodes("/dev", b"hidraw", hid) {
         let path = Path::new("/dev").join(&node.0);
-        if here.contains(&node) || access(&path, Access::READ_OK | Access::WRITE_OK).is_err() {
+        if access(&path, Access::READ_OK | Access::WRITE_OK).is_err() {
             continue;
         }
         if let Some((info, usb)) = info(&node.0) {
             let doubles = info.bluetooth && info.id.0 == VENDOR_VALVE;
             reader.attach(info, move || Opened::new(&path, usb, doubles));
         }
-        here.insert(node);
+        hid.insert(node);
     }
+    // (After the HID devices, so it is known which of these are read there.)
+    let nodes = new_nodes("/dev/input", b"event", joysticks);
+    let closed = evdev::attach(reader, nodes.iter().map(|(name, _)| name.clone()).collect());
+    joysticks.extend(nodes.into_iter().filter(|(name, _)| !closed.contains(name)));
+}
+
+/// A node by its name, and by the number of its own it has.
+type Node = (OsString, u64);
+
+/// The nodes of a folder whose names start so, but for those known. These are forgotten when they go.
+fn new_nodes(folder: &str, start: &[u8], known: &mut HashSet<Node>) -> Vec<Node> {
+    let nodes = fs::read_dir(folder).into_iter().flatten().flatten().map(|node| (node.file_name(), node.ino()));
+    let nodes: HashSet<Node> = nodes.filter(|(name, _)| name.as_bytes().starts_with(start)).collect();
+    known.retain(|node| nodes.contains(node));
+    nodes.into_iter().filter(|node| !known.contains(node)).collect()
 }
 
 // The buses a controller may be on.
@@ -133,34 +156,42 @@ impl Opened {
     }
 }
 
-/// `HIDIOCSFEATURE` and `HIDIOCGFEATURE`: send a feature report, or have the place filled with the one whose number it
-/// starts with. Either says how long the report is.
-struct Feature<'a> {
-    which: u8,
-    report: &'a mut [u8],
+/// Ask a device's driver for something, which it fills the place with, or tell it what is there. It says how long that
+/// is.
+struct Ask<'a> {
+    direction: Direction,
+    group: u8,
+    number: u8,
+    place: &'a mut [u8],
 }
 
-const SEND: u8 = 6;
-const ASK: u8 = 7;
-
 // SAFETY: the opcode has the length of the place the pointer is to, which is all the kernel reads of it or writes to it.
-unsafe impl Ioctl for Feature<'_> {
+unsafe impl Ioctl for Ask<'_> {
     type Output = usize;
 
     const IS_MUTATING: bool = true;
 
     fn opcode(&self) -> Opcode {
-        opcode::from_components(Direction::ReadWrite, b'H', self.which, self.report.len())
+        opcode::from_components(self.direction, self.group, self.number, self.place.len())
     }
 
     fn as_ptr(&mut self) -> *mut c_void {
-        self.report.as_mut_ptr().cast()
+        self.place.as_mut_ptr().cast()
     }
 
     unsafe fn output_from_ptr(length: IoctlOutput, _place: *mut c_void) -> rustix::io::Result<usize> {
         Ok(usize::try_from(length).unwrap_or(0))
     }
 }
+
+/// `HIDIOCSFEATURE` and `HIDIOCGFEATURE`: send a feature report, or have the place filled with the one whose number it
+/// starts with.
+fn feature(number: u8, place: &mut [u8]) -> Ask<'_> {
+    Ask { direction: Direction::ReadWrite, group: b'H', number, place }
+}
+
+const SEND: u8 = 6;
+const ASK: u8 = 7;
 
 impl Device for Opened {
     fn read(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
@@ -182,7 +213,7 @@ impl Device for Opened {
         let mut report = vec![0; length + usize::from(self.doubles)];
         report[0] = number;
         // SAFETY: what a HID device's node takes.
-        let got = unsafe { ioctl(&self.device, Feature { which: ASK, report: &mut report }) }?;
+        let got = unsafe { ioctl(&self.device, feature(ASK, &mut report)) }?;
         report.truncate(got);
         if self.doubles {
             // BlueZ before 5.56 leaves the number out, and later ones have it twice.
@@ -201,7 +232,7 @@ impl Device for Opened {
         // (It may have stalled for what was before.)
         for _ in 0..50 {
             // SAFETY: what a HID device's node takes.
-            match unsafe { ioctl(&self.device, Feature { which: SEND, report: &mut report }) } {
+            match unsafe { ioctl(&self.device, feature(SEND, &mut report)) } {
                 Err(Errno::PIPE) => {}
                 sent => return Ok(sent.map(drop)?),
             }

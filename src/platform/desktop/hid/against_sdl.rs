@@ -6,58 +6,9 @@ use super::controller::bench::{Bench, Script, hex};
 use super::gip::tests::{CAN_SAY_WHEN, CAN_SHARE, CLASS, hello, packet, says_it_is};
 use super::switch::tests::{answers, owners, pack};
 use super::*;
-use crate::platform::pads::AXES;
-use std::io::{BufRead, BufReader, Lines, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use crate::platform::desktop::oracle::{Dice, Oracle, State, state};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-/// SDL's buttons, in its order.
-const BUTTONS: [Button; 26] = [
-    Button::South,
-    Button::East,
-    Button::West,
-    Button::North,
-    Button::Back,
-    Button::Guide,
-    Button::Start,
-    Button::LeftStick,
-    Button::RightStick,
-    Button::LeftShoulder,
-    Button::RightShoulder,
-    Button::DPadUp,
-    Button::DPadDown,
-    Button::DPadLeft,
-    Button::DPadRight,
-    Button::Misc1,
-    Button::RightPaddle1,
-    Button::LeftPaddle1,
-    Button::RightPaddle2,
-    Button::LeftPaddle2,
-    Button::Touchpad,
-    Button::Misc2,
-    Button::Misc3,
-    Button::Misc4,
-    Button::Misc5,
-    Button::Misc6,
-];
-
-/// Numbers that are the same every time (xorshift).
-struct Dice(u64);
-
-impl Dice {
-    const NEW: Dice = Dice(0x9e37_79b9_7f4a_7c15);
-
-    fn roll(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 >> 8
-    }
-
-    fn bytes(&mut self, length: usize) -> Vec<u8> {
-        (0..length).map(|_| self.roll() as u8).collect()
-    }
-}
 
 type Report = fn(&mut Dice) -> Vec<u8>;
 
@@ -520,7 +471,7 @@ fn gamecube() -> Vec<Case> {
         places.iter_mut().for_each(|place| *place = (*place).clamp(40, 216));
     }
     fn adapters(dice: &mut Dice, there: u8, near_by: bool) -> Vec<u8> {
-        let first = dice.0 == Dice::NEW.0;
+        let first = *dice == Dice::NEW;
         let mut report = anyhow(dice, 37, &[0x21, there]);
         if first || near_by {
             near(&mut report[4..10]);
@@ -635,61 +586,33 @@ fn others() -> Vec<Case> {
     ]
 }
 
-struct Oracle {
-    child: Child,
-    ask: ChildStdin,
-    answers: Lines<BufReader<ChildStdout>>,
+/// SDL, with the device of a case that has sent these reports.
+fn sdl(program: &str, case: &Case, first: &[Vec<u8>]) -> Oracle {
+    let info = &case.info;
+    let mut command = Command::new(program);
+    command
+        .args([info.id.0, info.id.1, info.version].map(|id| format!("{id:x}")))
+        .arg(u8::from(info.bluetooth).to_string())
+        .args(info.usages.first().map_or([0, 0], |usage| [usage.0, usage.1]).map(|usage| format!("{usage:x}")))
+        .args([&info.serial, &info.maker, &info.product])
+        .arg(info.interface.map_or("-1".into(), |interface| interface.to_string()))
+        .args([info.class.0, info.class.1, info.class.2].map(|part| part.to_string()))
+        .args(case.script.features.values().map(|report| format!("f{}", hex(report))))
+        .args(case.script.answers.iter().map(|(asked, said)| format!("a{asked}={}", hex(said))))
+        .args(case.script.commands.iter().map(|(asked, said)| format!("c{asked}={}", hex(said))))
+        .args((!info.descriptor.is_empty()).then(|| format!("d{}", hex(&info.descriptor))))
+        .args(first.iter().map(|report| format!("r{}", hex(report))))
+        .env("SDL_JOYSTICK_HIDAPI_VERTICAL_JOY_CONS", u8::from(case.upright).to_string());
+    Oracle::new(&mut command)
 }
 
-impl Oracle {
-    fn new(program: &str, case: &Case, first: &[Vec<u8>]) -> Oracle {
-        let info = &case.info;
-        let mut child = Command::new(program)
-            .args([info.id.0, info.id.1, info.version].map(|id| format!("{id:x}")))
-            .arg(u8::from(info.bluetooth).to_string())
-            .args(info.usages.first().map_or([0, 0], |usage| [usage.0, usage.1]).map(|usage| format!("{usage:x}")))
-            .args([&info.serial, &info.maker, &info.product])
-            .arg(info.interface.map_or("-1".into(), |interface| interface.to_string()))
-            .args([info.class.0, info.class.1, info.class.2].map(|part| part.to_string()))
-            .args(case.script.features.values().map(|report| format!("f{}", hex(report))))
-            .args(case.script.answers.iter().map(|(asked, said)| format!("a{asked}={}", hex(said))))
-            .args(case.script.commands.iter().map(|(asked, said)| format!("c{asked}={}", hex(said))))
-            .args((!info.descriptor.is_empty()).then(|| format!("d{}", hex(&info.descriptor))))
-            .args(first.iter().map(|report| format!("r{}", hex(report))))
-            // (It has one against twelve buttons, which it reads all the same.)
-            .env("SDL_ASSERT", "ignore")
-            .env("SDL_JOYSTICK_HIDAPI_VERTICAL_JOY_CONS", u8::from(case.upright).to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (ask, answers) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
-        Oracle { child, ask, answers: BufReader::new(answers).lines() }
-    }
-
-    /// The buttons and axes SDL has now, if it has the gamepad.
-    fn answer(&mut self) -> Option<(Vec<Button>, [i32; 6])> {
-        let line = self.answers.next().expect("the oracle has stopped").unwrap();
-        let mut words = line.split(' ');
-        let held = u32::from_str_radix(words.next().filter(|held| *held != "-")?, 16).unwrap();
-        let held = BUTTONS.into_iter().enumerate().filter(|(bit, _)| held >> bit & 1 != 0).map(|(_, button)| button).collect();
-        Some((held, std::array::from_fn(|_| words.next().unwrap().parse().unwrap())))
-    }
-
-    fn ask(&mut self, line: &str) -> Option<(Vec<Button>, [i32; 6])> {
-        writeln!(self.ask, "{line}").unwrap();
-        self.answer()
-    }
-}
-
-/// The buttons and axes this library has.
-fn holds(bench: &Bench, upright: bool) -> Option<(Vec<Button>, [i32; 6])> {
+/// The same of this library's.
+fn holds(bench: &Bench, upright: bool) -> State {
     let mut pad = bench.pad?;
     if let (Some((_, Some(half))), false) = (&bench.found, upright) {
         pad = half.sideways(&pad);
     }
-    let held = BUTTONS.into_iter().filter(|button| pad.held(*button)).collect();
-    Some((held, AXES.map(|axis| (pad.axis(axis) * 32767.0).round() as i32)))
+    Some(state(&pad))
 }
 
 #[test]
@@ -700,7 +623,7 @@ fn against_sdl() {
     for case in [playstation(), playstation_3(), switch(), xbox_one(), gip(), flydigi(), sinput(), valve(), gamecube(), switch_2(), others()].into_iter().flatten() {
         let mut dice = Dice::NEW;
         let first: Vec<_> = case.hello.clone().into_iter().chain(case.talks.then(|| (case.report)(&mut dice))).collect();
-        let mut oracle = Oracle::new(&program, &case, &first);
+        let mut oracle = sdl(&program, &case, &first);
         let Case { what, info, script, upright, triggers, report, .. } = case;
         let mut bench = Bench::new(info, script, &first);
         assert!(bench.found.is_some(), "{what}: no driver");
@@ -708,7 +631,7 @@ fn against_sdl() {
         let (mut compared, mut differ) = (0, Vec::new());
         // How many steps SDL has had its gamepad for, and where each axis started if it has hardly moved since.
         let (mut age, mut start) = (0, [Some(0); 6]);
-        let mut compare = |step: String, sdl: Option<(Vec<Button>, [i32; 6])>, ours: Option<(Vec<Button>, [i32; 6])>| {
+        let mut compare = |step: String, sdl: State, ours: State| {
             age = if sdl.is_some() { age + 1 } else { 0 };
             let same = match (&sdl, &ours) {
                 // SDL leaves out up to three reports once a controller has come. They are there for it all the same.
@@ -754,8 +677,6 @@ fn against_sdl() {
         println!("{what}: {compared} states compared, {} of 2001 steps differ", differ.len());
         differ.iter().take(3).for_each(|step| println!("{step}"));
         failed |= !differ.is_empty();
-        drop(oracle.ask);
-        oracle.child.wait().unwrap();
     }
     assert!(!failed, "a driver differs from SDL's");
 }

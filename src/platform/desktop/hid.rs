@@ -20,7 +20,7 @@ mod xbox_one;
 
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use controller::bench::answer;
-pub(super) use controller::{Device, Key, News, Reader, Sent};
+pub(super) use controller::Device;
 #[cfg(target_os = "linux")]
 pub(super) use descriptor::usages;
 pub(super) use switch::Half;

@@ -84,6 +84,15 @@ SPANS = {"": "Whole", "+": "Upper", "-": "Lower"}
 HATS = {"1": "UP", "2": "RIGHT", "4": "DOWN", "8": "LEFT"}
 # Buttons are named by where they are, which is what SDL does too unless a game asks for their labels.
 BY_PLACE = "!SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1"
+# A GameCube controller's are by its labels unless it is said: its B is on the left, and its X on the right.
+GAMECUBE = {
+    (int(vendor, 16), int(product, 16))
+    for rows in re.findall(r"initial_gamecube_devices\[\] = \{(.*?)\n\};", (joystick / "SDL_joystick.c").read_text(), re.S)
+    for vendor, product in re.findall(r"MAKE_VIDPID\(0x(\w+), 0x(\w+)\)", rows)
+}
+BY_GAMECUBES_LABELS = {"b": "x", "x": "b"}
+if not GAMECUBE:
+    sys.exit("mappings: no GameCube controllers")
 left_out = Counter()
 
 
@@ -109,22 +118,27 @@ def mapping(row):
         sys.exit(f"mappings: no id in {row}")
     left_out["ids with digits too many, which SDL doesn't read"] += len(digits) > 32
     digits = digits[:32]
-    crc, binds = None, []
+    # (The name's CRC may be in the id. It is kept beside it here.)
+    crc, binds = int(digits[6:8] + digits[4:6], 16) or None, []
+    digits = digits[:4] + "0000" + digits[8:]
+    vendor, product = (int(digits[at + 2:at + 4] + digits[at:at + 2], 16) for at in (8, 16))
+    labels = {} if any(field.startswith("hint:") for field in fields) or (vendor, product) not in GAMECUBE else BY_GAMECUBES_LABELS
+    left_out["GameCube mappings turned to places"] += bool(labels)
     for what, value in (field.split(":", 1) for field in fields):
         if what == "crc":
-            crc = f"0x{int(value, 16):04x}"
+            crc = crc or int(value, 16)
         elif what == "hint" and value == BY_PLACE:
             pass
         elif value == "":
             left_out["bindings to nothing"] += 1
         else:
             try:
-                bind = f"({output(what)}, {input(value)})"
+                bind = f"({output(labels.get(what, what))}, {input(value)})"
             except (AttributeError, KeyError):
                 sys.exit(f"mappings: {what}:{value} in {row}")
             if bind not in binds:
                 binds.append(bind)
-    crc = f"Some({crc})" if crc else "None"
+    crc = f"Some(0x{crc:04x})" if crc else "None"
     return (digits, crc), f"    // {name}\n    Mapping {{ id: Guid::hex(0x{digits}), crc: {crc}, binds: Borrowed(&[{', '.join(binds)}]) }},\n"
 
 

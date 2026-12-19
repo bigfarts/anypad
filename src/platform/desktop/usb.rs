@@ -3,8 +3,9 @@
 //! beside it, an interface that takes [`Commands`].
 
 use super::devices::UsbId;
-use super::hid::{Device, Info, Reader};
+use super::hid::{Device, Info};
 use super::ids::*;
+use super::reader::Reader;
 use futures_core::Stream;
 use nusb::descriptors::TransferType;
 use nusb::hotplug::HotplugEvent;

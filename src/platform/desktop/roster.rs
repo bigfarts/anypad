@@ -1,7 +1,11 @@
-//! Which gamepads there are, by what the threads send of the controllers. Mostly one is the other, but a controller
-//! attached twice is one gamepad, and so are two halves.
+//! Which gamepads there are, by what the threads tell of the controllers. Mostly one is the other, but a controller
+//! attached twice is one gamepad, and so are two halves. One that the system reads as a joystick of its own is left to
+//! the HID driver it has here, if it has one.
 
-use super::hid::{Half, Key, News, Sent};
+use super::devices::{PadType, UsbId, is_twin};
+use super::hid::Half;
+use super::ids::VENDOR_FLYDIGI_V2;
+use super::reader::{Key, News, Sent};
 use crate::Event;
 use crate::platform::pads::{Pad, Pads};
 
@@ -10,6 +14,8 @@ pub(super) struct Roster {
     pads: Pads<Made>,
     /// Every controller with a driver, in the order they came.
     controllers: Vec<Controller>,
+    /// The HID devices with a driver that may be the one for them, and whether it is.
+    tried: Vec<(u64, (UsbId, PadType), bool)>,
 }
 
 /// What a gamepad is made of.
@@ -29,16 +35,24 @@ struct Controller {
     pad: Option<Pad>,
     /// The other half, if it has one.
     partner: Option<Key>,
+    /// Which device it is, if it is the system that reads it.
+    joystick: Option<UsbId>,
+    /// Whether it was read here too, over HID. It is about to go as that has.
+    was_twin: bool,
 }
 
 impl Roster {
     pub fn take(&mut self, Sent { key, news }: Sent) {
+        let controller = Controller { key, bluetooth: false, serial: String::new(), half: None, pad: None, partner: None, joystick: None, was_twin: false };
         match news {
+            News::Tried { id, pad_type } => self.tried.push((key.0, (id, pad_type), false)),
+            News::Joystick { id } => self.controllers.push(Controller { joystick: Some(id), ..controller }),
             News::Found { bluetooth, serial, half } => {
+                self.tried.iter_mut().filter(|(tried, ..)| *tried == key.0).for_each(|(.., found)| *found = true);
                 if !bluetooth {
                     self.controllers.iter_mut().filter(|other| other.bluetooth && other.is(&serial)).for_each(|other| other.pad = None);
                 }
-                self.controllers.push(Controller { key, bluetooth, serial, half, pad: None, partner: None });
+                self.controllers.push(Controller { bluetooth, serial, half, ..controller });
             }
             News::Holds(pad) => {
                 if let Some(at) = self.controllers.iter().position(|controller| controller.key == key)
@@ -48,7 +62,16 @@ impl Roster {
                 }
             }
             News::Away => self.controllers.iter_mut().filter(|controller| controller.key == key).for_each(|controller| controller.pad = None),
-            News::Gone => self.controllers.retain(|controller| controller.key.0 != key.0),
+            News::Gone => {
+                if let Some(at) = self.tried.iter().position(|(tried, ..)| *tried == key.0) {
+                    let found = self.tried[at].2;
+                    for at in 0..self.controllers.len() {
+                        self.controllers[at].was_twin |= found && self.is_tried(&self.controllers[at]);
+                    }
+                    self.tried.remove(at);
+                }
+                self.controllers.retain(|controller| controller.key.0 != key.0);
+            }
         }
         self.pair();
         self.show();
@@ -59,9 +82,32 @@ impl Roster {
         self.pads.take()
     }
 
+    /// What the controller holds, if there is one and no other.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn only(&self) -> Option<Pad> {
+        let mut here = self.controllers.iter().filter_map(|controller| controller.pad);
+        here.next().filter(|_| here.next().is_none())
+    }
+
+    /// How many the system reads as joysticks, shown or not.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn joysticks(&self) -> usize {
+        self.controllers.iter().filter(|controller| controller.joystick.is_some()).count()
+    }
+
     /// Whether a controller on Bluetooth is plugged in too. It is there twice then, and is read over USB.
     fn is_twice(&self, controller: &Controller) -> bool {
         controller.bluetooth && self.controllers.iter().any(|other| !other.bluetooth && other.is(&controller.serial))
+    }
+
+    /// Whether a driver here reads what the system reads as a joystick, or is about to see whether it does.
+    fn is_tried(&self, controller: &Controller) -> bool {
+        let Some(joystick) = controller.joystick else { return false };
+        self.tried.iter().any(|(key, hid, found)| {
+            // (Flydigi's are read over HID only while their own program lets them, and are Xbox 360 controllers else.)
+            let reads = || hid.0.0 != VENDOR_FLYDIGI_V2 || self.controllers.iter().any(|other| other.key.0 == *key && other.pad.is_some());
+            is_twin(joystick, *hid) && (!found || reads())
+        })
     }
 
     fn here(&self, key: Key) -> Option<&Controller> {
@@ -82,7 +128,7 @@ impl Roster {
     /// Bring the gamepads up to date with the controllers.
     fn show(&mut self) {
         let gamepad = |controller: &Controller| {
-            let pad = controller.pad?;
+            let pad = controller.pad.filter(|_| !controller.was_twin && !self.is_tried(controller))?;
             match (controller.half, controller.partner.and_then(|partner| self.here(partner))) {
                 (Some(Half::Left), Some(right)) => Some((Made::OfTwo(controller.key, right.key), pad.join(&right.pad?))),
                 (Some(Half::Right), Some(_)) => None,
@@ -152,6 +198,30 @@ mod tests {
         // The first goes, so the second is the right one's.
         assert_eq!(take(1, News::Gone), [(1, Disconnected), (2, Disconnected), (3, Connected), (3, Pressed(Button::East))]);
         assert_eq!(take(2, News::Away), [(3, Disconnected), (4, Connected), (4, Pressed(Button::South))]);
+    }
+
+    /// What the system reads as a joystick of its own is left to a HID driver, from before it has looked at it. It comes
+    /// back if it is none of that driver's, and not while its device goes.
+    #[test]
+    fn a_joystick_is_left_to_its_driver() {
+        let mut roster = Roster::default();
+        let mut take = |key, news| {
+            roster.take(Sent { key: (key, 0), news });
+            roster.events().into_iter().map(|event| event.kind).collect::<Vec<_>>()
+        };
+        let holds = || News::Holds(Pad::default());
+        let (id, pad_type) = ((0x054c, 0x0ce6), PadType::Ps5);
+        assert_eq!([take(1, News::Joystick { id }), take(1, holds())], [vec![], vec![Connected]]);
+        assert_eq!(take(2, News::Tried { id: (0x054c, 0x05c4), pad_type }), [], "another device");
+        assert_eq!(take(3, News::Tried { id, pad_type }), [Disconnected]);
+        assert_eq!(take(1, News::Holds(pressed(Button::South))), []);
+        assert_eq!(take(3, News::Gone), [Connected, Pressed(Button::South)]);
+        take(4, News::Tried { id, pad_type });
+        assert_eq!([take(4, found(false, "", None)), take(4, holds())], [vec![], vec![Connected]]);
+        assert_eq!([take(5, News::Joystick { id }), take(5, holds())], [[], []], "one that came later");
+        assert_eq!(take(4, News::Gone), [Disconnected]);
+        assert_eq!([take(1, News::Gone), take(5, News::Gone)], [[], []]);
+        assert_eq!([take(6, News::Joystick { id }), take(6, holds())], [vec![], vec![Connected]], "attached again, where it can't be opened");
     }
 
     /// Each controller of a device comes and goes by itself, and all go with it.

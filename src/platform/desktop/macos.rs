@@ -3,8 +3,9 @@
 #[rustfmt::skip]
 mod mappings;
 
-use super::hid::{Device, Info, Reader};
+use super::hid::{Device, Info};
 use super::ids::*;
+use super::reader::Reader;
 use super::usb::Commands;
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFRunLoop, CFRunLoopMode, CFRunLoopRunResult, CFString, kCFRunLoopDefaultMode};
 use objc2_io_kit::{
