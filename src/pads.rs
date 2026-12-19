@@ -130,7 +130,7 @@ impl<K: std::hash::Hash + Eq + Clone> Pads<K> {
     }
 
     /// The state of the pad `key` as last seen (at rest for one not known).
-    #[cfg_attr(not(any(android, test)), allow(dead_code))]
+    #[cfg(test)]
     pub fn state(&self, key: &K) -> Pad {
         self.known.get(key).map(|known| known.pad).unwrap_or_default()
     }

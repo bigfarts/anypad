@@ -79,3 +79,5 @@ static bool start(void)
     }
     return true;
 }
+
+static inline void stop(void) { SDL_QuitSubSystem(SDL_INIT_GAMEPAD); }

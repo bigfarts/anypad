@@ -24,8 +24,7 @@ libraries.
 
 ## What it reads
 
-The desktop part is a port of the joystick layer of SDL 3.4.14, and is meant to find the same gamepads with the same
-buttons and axes.
+It is a port of the joystick layer of SDL 3.4.14, and is meant to find the same gamepads with the same buttons and axes.
 
 | system | read through |
 | --- | --- |
@@ -44,8 +43,8 @@ The desktops share one driver for each kind of controller that says more over HI
 - Valve's two Steam Controllers and the Steam Deck's own
 - 8BitDo's, Flydigi's, HORI's and ZUIKI's, Google's Stadia, Amazon's Luna, NVIDIA's SHIELD, and those that speak SInput
 
-Any other joystick is a gamepad if one of the mappings SDL has for that system is for it (about 750 on the three
-desktops), or if the system says which button is which.
+Any other joystick is a gamepad if one of the mappings SDL has for that system is for it (about 800 in all), or if the
+system says which button is which.
 
 A controller with lights for it shows which player's it is.
 
@@ -66,9 +65,11 @@ A controller with lights for it shows which player's it is.
 
 ## How it is laid out
 
-`src/platform` has a module for each system, and the target's is the one built. `desktop` is Windows, macOS and Linux: its
-drivers in `hid`, raw USB in `usb`, and a module for each system's own part. Each controller has a thread that reads it,
-and `poll` takes what they have told.
+- `platform` has a module for each system, and nothing else. The target's is the one built.
+- `drivers` is what Windows, macOS and Linux share: a driver for each kind of controller in `hid`, and raw USB in `usb`.
+  Each controller has a thread that reads it, and `poll` takes what they have told.
+- `devices` is what is known of controllers by their ids, and `mapping` is how one whose buttons only have numbers is read.
+- `pads` has what each gamepad holds, and makes events of what changes.
 
 The tables of devices and mappings are Rust sources made from SDL's, with its comments:
 
@@ -80,7 +81,7 @@ tools/import-sdl.py <an SDL source folder>
 
 `cargo test` needs nothing else. The drivers and each system's own part are also compared with SDL itself: the programs in
 `tools/against-sdl` have SDL read the same made-up controllers, and the tests compare every state, and what lights each is
-sent. `build.sh` and `build-systems.sh` there say how to run them, and `tools/in-linux.sh` and `tools/in-wine.sh` run the
+sent. Those for browsers and Android run SDL's own JavaScript and Java with stand-ins for the browser and for Android. `build.sh` and `build-systems.sh` there say how to run them, and `tools/in-linux.sh` and `tools/in-wine.sh` run the
 tests for Linux and Windows on another system.
 
 The main differences from SDL, all on purpose:
@@ -95,8 +96,10 @@ The main differences from SDL, all on purpose:
 - When Linux has lost some events, the rest of that batch is left out and what is held is asked again.
 - On macOS, an axis that goes past the end it says it has stays at that end. SDL has it wrap around.
 - On Windows, joysticks that say they are for simulations are not read.
+- On Android, a keyboard is no gamepad, though Android says its arrows are a d-pad. SDL makes one of it.
+- On Android, SDL reads some controllers itself over USB and Bluetooth. Here all are read through the system.
 
 ## License
 
-anypad is under the [MPL 2.0](LICENSE). The desktop part is ported from SDL, which is under the
+anypad is under the [MPL 2.0](LICENSE). It is ported from SDL, which is under the
 [zlib license](LICENSE-SDL.txt).

@@ -1,159 +1,207 @@
-//! The Android backend: a gamepad's key and motion events, which the app's activity hands over in Kotlin
+//! Android's gamepads, by the key and motion events that the app's activity hands over in Kotlin
 //! (`android/anypad/Gamepads.kt`) before anything else hears them.
 //!
-//! Android has no way to read a gamepad's state: a pad's buttons and sticks come as the activity's key and motion
-//! events. The app's activity is a GameActivity, whose Java side sees input before native code; its
-//! `dispatchKeyEvent` and `dispatchGenericMotionEvent` give every event of a gamepad's or a joystick's source to
-//! `Gamepads.take`, which hands it here through the native methods below ([`key`], [`motion`]) and keeps it from
-//! the rest of the app (whose window, winit's, would make touches of a stick's motion). Those calls come on Java's
-//! main thread, so each waits in a queue till the next poll, on the app's thread, takes them into each pad's
-//! state; the shared differ ([`crate::pads`]) hands out what changed. Which pads are attached comes from the system's
-//! list of input devices (`InputDevice.getDeviceIds`, through JNI: ndk-context's VM, which android-activity sets),
-//! looked at once a second at most: a gamepad on it is connected, and one that was on it
-//! and is gone is disconnected. A pad heard from before the list says so is connected at once.
+//! Android has no way to ask a gamepad what it holds: that comes as the activity's key and motion events, on Java's main
+//! thread. The activity gives each to `Gamepads.take`, which hands it on through the native methods below. Those have
+//! [`reading`] make of it what it is for a gamepad, and a game's poll takes what has changed. Which gamepads are attached
+//! is in the system's list of input devices, which is asked for through JNI (with ndk-context's VM, which android-activity
+//! sets).
 
-mod map;
+#[cfg(all(test, target_os = "macos"))]
+mod against_sdl;
+#[rustfmt::skip]
+mod mappings;
+mod reading;
 
-use map::{axis, is_gamepad, key as key_of, keyed, moved};
 use super::Backend;
 use crate::pads::Pads;
 use crate::{Error, Event};
-use jni::objects::{JClass, JIntArray, JValue};
-use jni::sys::{jboolean, jfloat, jint};
-use jni::{EnvUnowned, jni_sig, jni_str};
-use std::sync::Mutex;
+use jni::objects::{JBooleanArray, JClass, JFloatArray, JIntArray, JObject, JString, JValue};
+use jni::sys::{jboolean, jint};
+use jni::{Env, EnvUnowned, jni_sig, jni_str};
+use reading::{Device, KEYS, Range, Reading};
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How often the system's list of devices is looked at.
 const LISTED_EVERY: Duration = Duration::from_secs(1);
 
-/// What the activity handed over, not taken into the pads yet.
-enum Input {
-    Key { device: i32, code: u32, down: bool },
-    /// The axes a motion event says, by `AXIS_*` number.
-    Motion { device: i32, axes: [(u32, f32); 10] },
+/// The devices there are, by the system's id for each.
+#[derive(Default)]
+struct Attached {
+    /// How each is read, or nothing if it is no gamepad.
+    devices: HashMap<i32, Option<Reading>>,
+    pads: Pads<i32>,
 }
 
-/// The input handed over, from Java's main thread. (Static, as the native methods Java calls have nothing of ours
-/// to keep it in.)
-static HANDED: Mutex<Vec<Input>> = Mutex::new(Vec::new());
+/// What is attached, while there is someone to read it. (Java's main thread has nothing of ours to keep it in.)
+static ATTACHED: Mutex<Option<Attached>> = Mutex::new(None);
+
+fn attached() -> MutexGuard<'static, Option<Attached>> {
+    ATTACHED.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub struct Gamepads {
-    /// The pads, by device id.
-    pads: Pads<i32>,
-    /// When the device list was last looked at, and the gamepads it had.
+    /// When the device list was last looked at.
     listed: Option<Instant>,
-    attached: Vec<i32>,
 }
 
 /// Start reading gamepads.
 pub fn open() -> Result<Gamepads, Error> {
-    Ok(Gamepads { pads: Pads::default(), listed: None, attached: Vec::new() })
+    *attached() = Some(Attached::default());
+    Ok(Gamepads { listed: None })
 }
 
 impl Backend for Gamepads {
     fn poll(&mut self) -> Vec<Event> {
-        let handed = std::mem::take(&mut *HANDED.lock().unwrap_or_else(|e| e.into_inner()));
-        for input in handed {
-            match input {
-                Input::Key { device, code, down } => {
-                    if let Some(key) = key_of(code) {
-                        let now = keyed(self.pads.state(&device), key, down);
-                        self.pads.update(&device, now);
-                    }
-                }
-                Input::Motion { device, axes } => {
-                    let value = |a: u32| axes.iter().find(|(n, _)| *n == a).map_or(0.0, |(_, v)| *v);
-                    let now = moved(self.pads.state(&device), value);
-                    self.pads.update(&device, now);
-                }
-            }
-        }
         if self.listed.is_none_or(|at| at.elapsed() >= LISTED_EVERY) {
             self.listed = Some(Instant::now());
-            match gamepads() {
-                Ok(attached) => {
-                    for gone in self.attached.iter().filter(|d| !attached.contains(d)) {
-                        self.pads.disconnect(gone);
-                    }
-                    for device in &attached {
-                        self.pads.connect(device);
-                    }
-                    self.attached = attached;
-                }
-                Err(why) => log::warn!("gamepad: listing the input devices: {why}"),
+            if let Err(why) = list() {
+                log::warn!("gamepad: listing the input devices: {why}");
             }
         }
-        self.pads.take()
+        attached().as_mut().map(|attached| attached.pads.take()).unwrap_or_default()
     }
 }
 
-/// `Gamepads.key`: a gamepad's key went down or up. Whether it is one of a gamepad's keys, which the activity
-/// then keeps from the rest of the app (any other key goes on, as a keyboard's).
-#[unsafe(no_mangle)]
-extern "system" fn Java_anypad_Gamepads_key<'local>(_env: EnvUnowned<'local>, _class: JClass<'local>, device: jint, code: jint, down: jboolean) -> jboolean {
-    let Some(_) = key_of(code as u32) else { return false };
-    HANDED.lock().unwrap_or_else(|e| e.into_inner()).push(Input::Key { device, code: code as u32, down });
-    true
+impl Drop for Gamepads {
+    fn drop(&mut self) {
+        *attached() = None;
+    }
 }
 
-/// `Gamepads.motion`: a gamepad's or a joystick's axes as they are now (the sticks, the hat, both pairs of
-/// triggers).
-#[unsafe(no_mangle)]
-#[allow(clippy::too_many_arguments)]
-extern "system" fn Java_anypad_Gamepads_motion<'local>(
-    _env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    device: jint,
-    x: jfloat,
-    y: jfloat,
-    z: jfloat,
-    rz: jfloat,
-    hat_x: jfloat,
-    hat_y: jfloat,
-    ltrigger: jfloat,
-    rtrigger: jfloat,
-    brake: jfloat,
-    gas: jfloat,
-) {
-    let axes = [
-        (axis::X, x),
-        (axis::Y, y),
-        (axis::Z, z),
-        (axis::RZ, rz),
-        (axis::HAT_X, hat_x),
-        (axis::HAT_Y, hat_y),
-        (axis::LTRIGGER, ltrigger),
-        (axis::RTRIGGER, rtrigger),
-        (axis::BRAKE, brake),
-        (axis::GAS, gas),
-    ];
-    HANDED.lock().unwrap_or_else(|e| e.into_inner()).push(Input::Motion { device, axes });
+impl Attached {
+    /// A device that wasn't known before.
+    fn add(&mut self, id: i32, reading: Option<Reading>) {
+        if reading.is_some() {
+            self.pads.connect(&id);
+        }
+        self.devices.entry(id).or_insert(reading);
+    }
+
+    /// Have a gamepad do something, if the device is one.
+    fn hear(&mut self, id: i32, what: impl FnOnce(&mut Reading)) -> bool {
+        let Some(Some(reading)) = self.devices.get_mut(&id) else { return false };
+        what(reading);
+        self.pads.update(&id, reading.pad());
+        true
+    }
 }
 
-/// The ids of the gamepads attached: the system's input devices whose sources are a gamepad's or a joystick's.
-fn gamepads() -> Result<Vec<i32>, String> {
+/// Look which devices are there.
+fn list() -> jni::errors::Result<()> {
     let context = ndk_context::android_context();
     // SAFETY: the process's VM, which android-activity hands ndk-context as the app starts.
     let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) };
-    vm.attach_current_thread(|env| -> jni::errors::Result<Vec<i32>> {
-        let class = env.find_class(jni_str!("android/view/InputDevice"))?;
-        let ids = env.call_static_method(&class, jni_str!("getDeviceIds"), jni_sig!("()[I"), &[])?.l()?;
+    vm.attach_current_thread(|env| {
+        let ids = env.call_static_method(jni_str!("android/view/InputDevice"), jni_str!("getDeviceIds"), jni_sig!("()[I"), &[])?.l()?;
         let ids = env.cast_local::<JIntArray>(ids)?;
         let mut all = vec![0; ids.len(env)?];
         ids.get_region(env, 0, &mut all)?;
-        let mut pads = Vec::new();
-        for id in all {
-            let device = env.call_static_method(&class, jni_str!("getDevice"), jni_sig!("(I)Landroid/view/InputDevice;"), &[JValue::Int(id)])?.l()?;
-            if device.is_null() {
-                continue;
-            }
-            let sources = env.call_method(&device, jni_str!("getSources"), jni_sig!("()I"), &[])?.i()?;
-            if is_gamepad(sources as u32) {
-                pads.push(id);
-            }
+        if let Some(Attached { devices, pads }) = &mut *attached() {
+            devices.retain(|id, _| all.contains(id));
+            pads.retain(|id| all.contains(id));
         }
-        Ok(pads)
+        all.into_iter().try_for_each(|id| meet(env, id))
     })
-    .map_err(|e: jni::errors::Error| e.to_string())
+}
+
+/// Find out what a device is, if it isn't known yet.
+fn meet(env: &mut Env, id: i32) -> jni::errors::Result<()> {
+    // (An id below 0 is the keyboard on the screen.)
+    if id < 0 || attached().as_ref().is_none_or(|attached| attached.devices.contains_key(&id)) {
+        return Ok(());
+    }
+    // (Each leaves its objects behind, of which there is only so much room.)
+    let reading = env.with_local_frame(64, |env| -> jni::errors::Result<_> {
+        let version = env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()?;
+        let reading = device(env, id)?.and_then(|device| Reading::of(&device, version, &[]));
+        Ok(reading.map(|(reading, _)| reading))
+    })?;
+    if let Some(attached) = &mut *attached() {
+        attached.add(id, reading);
+    }
+    Ok(())
+}
+
+/// What the system says of a device, if it is still there.
+fn device(env: &mut Env, id: i32) -> jni::errors::Result<Option<Device>> {
+    let class = jni_str!("android/view/InputDevice");
+    let device = env.call_static_method(class, jni_str!("getDevice"), jni_sig!("(I)Landroid/view/InputDevice;"), &[JValue::Int(id)])?.l()?;
+    if device.is_null() {
+        return Ok(None);
+    }
+    let text = |env: &mut Env, text: JObject| {
+        let text = env.cast_local::<JString>(text)?;
+        if text.is_null() { Ok(String::new()) } else { text.try_to_string(env) }
+    };
+    let name = env.call_method(&device, jni_str!("getName"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+    let descriptor = env.call_method(&device, jni_str!("getDescriptor"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+    let vendor = env.call_method(&device, jni_str!("getVendorId"), jni_sig!("()I"), &[])?.i()?;
+    let product = env.call_method(&device, jni_str!("getProductId"), jni_sig!("()I"), &[])?.i()?;
+    const ALPHABETIC: i32 = 2;
+
+    let codes = JIntArray::new(env, KEYS.len())?;
+    codes.set_region(env, 0, &KEYS.map(|(key, _)| key))?;
+    let has = env.call_method(&device, jni_str!("hasKeys"), jni_sig!("([I)[Z"), &[JValue::Object(&codes)])?.l()?;
+    let mut all = [false; KEYS.len()];
+    env.cast_local::<JBooleanArray>(has)?.get_region(env, 0, &mut all)?;
+
+    let list = env.call_method(&device, jni_str!("getMotionRanges"), jni_sig!("()Ljava/util/List;"), &[])?.l()?;
+    let mut ranges = Vec::new();
+    for at in 0..env.call_method(&list, jni_str!("size"), jni_sig!("()I"), &[])?.i()? {
+        ranges.push(env.with_local_frame(8, |env| -> jni::errors::Result<_> {
+            let range = env.call_method(&list, jni_str!("get"), jni_sig!("(I)Ljava/lang/Object;"), &[JValue::Int(at)])?.l()?;
+            Ok(Range {
+                axis: env.call_method(&range, jni_str!("getAxis"), jni_sig!("()I"), &[])?.i()?,
+                source: env.call_method(&range, jni_str!("getSource"), jni_sig!("()I"), &[])?.i()?,
+                least: env.call_method(&range, jni_str!("getMin"), jni_sig!("()F"), &[])?.f()?,
+                length: env.call_method(&range, jni_str!("getRange"), jni_sig!("()F"), &[])?.f()?,
+            })
+        })?);
+    }
+    Ok(Some(Device {
+        name: text(env, name)?,
+        descriptor: text(env, descriptor)?,
+        id: (vendor as u16, product as u16),
+        sources: env.call_method(&device, jni_str!("getSources"), jni_sig!("()I"), &[])?.i()?,
+        is_keyboard: env.call_method(&device, jni_str!("getKeyboardType"), jni_sig!("()I"), &[])?.i()? == ALPHABETIC,
+        has: all.to_vec(),
+        ranges,
+    }))
+}
+
+/// Have a gamepad do something, which may be the first that is heard of it. Whether it is one.
+fn hear(env: &mut EnvUnowned, id: i32, what: impl FnOnce(&mut Env, &mut Reading) -> jni::errors::Result<()>) -> bool {
+    let heard = env.with_env(|env| -> jni::errors::Result<bool> {
+        meet(env, id)?;
+        let mut went = Ok(());
+        let heard = attached().as_mut().is_some_and(|attached| attached.hear(id, |reading| went = what(env, reading)));
+        went.map(|()| heard)
+    });
+    heard.resolve::<jni::errors::LogErrorAndDefault>()
+}
+
+/// `Gamepads.key`: a key went down or up. Whether it is a gamepad's, which the activity then keeps from the rest of the
+/// app. (Any other goes on, as a keyboard's.)
+#[unsafe(no_mangle)]
+extern "system" fn Java_anypad_Gamepads_key<'local>(mut env: EnvUnowned<'local>, _class: JClass<'local>, device: jint, code: jint, scan: jint, down: jboolean) -> jboolean {
+    let Some(number) = reading::number(code, scan) else { return false };
+    hear(&mut env, device, |_, reading| {
+        reading.key(number, down);
+        Ok(())
+    })
+}
+
+/// `Gamepads.motion`: where a device's axes are now, each at its `AXIS_*` number. Whether it is a gamepad's.
+#[unsafe(no_mangle)]
+extern "system" fn Java_anypad_Gamepads_motion<'local>(mut env: EnvUnowned<'local>, _class: JClass<'local>, device: jint, axes: JFloatArray<'local>) -> jboolean {
+    hear(&mut env, device, |env, reading| {
+        let mut at = [0.0; 64];
+        let count = axes.len(env)?.min(at.len());
+        axes.get_region(env, 0, &mut at[..count])?;
+        reading.motion(|axis| at.get(axis as usize).copied().unwrap_or(0.0));
+        Ok(())
+    })
 }

@@ -68,6 +68,7 @@ TABLES = {
     "ifdef SDL_PLATFORM_MACOS": ("platform/macos", "IOKIT", "IOKit's"),
     "ifdef SDL_JOYSTICK_MFI": ("platform/apple", "GAME_CONTROLLER", "GameController's"),
     "ifdef SDL_JOYSTICK_EMSCRIPTEN": ("platform/web", "STANDARD", "The one every gamepad has that has none of its own"),
+    "ifdef SDL_PLATFORM_ANDROID": ("platform/android", "ANDROID", "Android's"),
     "if defined(SDL_JOYSTICK_LINUX) || defined(SDL_PLATFORM_OPENBSD)": ("platform/linux", "EVDEV", "evdev's"),
 }
 BUTTONS = {
@@ -158,18 +159,30 @@ for line in map(str.strip, lines):
         sections.setdefault(" && ".join(inside), []).append(m[1])
 same("mappings", sum(map(len, sections.values())), sum(l.strip().startswith('"') for l in lines))
 systems = {}
+for section, (system, table, what) in list(TABLES.items()):
+    # (A few are for some versions of Android only. The older ones' have a table of their own, which comes first there.)
+    if older := [row for row in sections[section] if "sdk<=:" in row]:
+        last, = {int(last) for row in older for last in re.findall(r"sdk<=:(\d+)", row)}
+        since = {int(first) for row in sections[section] for first in re.findall(r"sdk>=:(\d+)", row)}
+        if since != {last + 1}:
+            sys.exit(f"mappings: for versions to {last}, and from {since}")
+        sections[section] = [row for row in sections[section] if row not in older]
+        sections["older"] = older
+        TABLES["older"] = (system, f"{table}_TO_{last}", f"{what} for version {last} and those before it, which come before the others")
 for section, (system, table, what) in TABLES.items():
     rows = {}
-    for key, row in (mapping(row) for row in sections.pop(section)):
+    for key, row in (mapping(re.sub(r"sdk[<>]=:\d+,", "", row)) for row in sections.pop(section)):
         # (SDL has the later of two for one device take the earlier's place.)
         left_out["mappings a later one replaces"] += key in rows
         rows[key] = row
     print(f"  {table}: {len(rows)}")
     systems[system] = systems.get(system, "") + f"\n/// {what}.\npub static {table}: &[Mapping] = &[\n{''.join(rows.values())}];\n"
 for system, tables in systems.items():
+    used = [side for side in ("DOWN", "LEFT", "RIGHT", "UP") if re.search(rf"\b{side}\b", tables)]
+    words = ", ".join(sorted([*used, "Input::*", "Mapping", "Output::*", "Span::*"]))
     write(f"{system}/mappings", "Its devices' mappings", "SDL_gamepad_db.h", f"""use crate::{{Axis::*, Button::*}};
 use crate::mapping::guid::Guid;
-use crate::mapping::{{DOWN, Input::*, LEFT, Mapping, Output::*, RIGHT, Span::*, UP}};
+use crate::mapping::{{{words}}};
 use std::borrow::Cow::Borrowed;
 {tables}""")
 for section, rows in sections.items():

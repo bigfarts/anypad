@@ -51,6 +51,14 @@ impl Numbered {
         Numbered { binds, axes: places, buttons: vec![false; buttons], hats: vec![0; hats], pad: Pad::default(), by_label: false }
     }
 
+    /// The same, of one that says nothing of its axes till one is moved. What it says then of a trigger is taken for where
+    /// that rests, as of any other.
+    #[cfg_attr(not(any(android, test)), allow(dead_code))]
+    pub fn unasked(mut self) -> Numbered {
+        self.axes.iter_mut().for_each(|place| place.end = None);
+        self
+    }
+
     /// Where its axes rest, if that is known by how many there are or by what it is.
     pub fn rests(id: UsbId, axes: usize) -> Vec<i32> {
         // (Two are a d-pad's or a stick's.)

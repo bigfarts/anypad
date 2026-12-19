@@ -29,7 +29,7 @@
 //! | iOS | the GameController framework |
 //! | Android | the activity's key and motion events, which `android/anypad/Gamepads.kt` hands over |
 //!
-//! A browser and a phone have no more buttons than [`Button::Guide`] and those before it and the d-pad's.
+//! A browser and iOS have no more buttons than [`Button::Guide`] and those before it and the d-pad's.
 
 #[cfg(desktop)]
 mod drivers;

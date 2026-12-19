@@ -20,6 +20,7 @@ pub enum System {
     Windows,
     MacOs,
     Linux,
+    Android,
 }
 
 impl System {
@@ -27,6 +28,8 @@ impl System {
         System::Windows
     } else if cfg!(target_os = "macos") {
         System::MacOs
+    } else if cfg!(target_os = "android") {
+        System::Android
     } else {
         System::Linux
     };
