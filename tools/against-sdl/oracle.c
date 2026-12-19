@@ -10,7 +10,7 @@
  * descriptor. Then each line of input is r<hex>, an input report 150 ms after the last line, w<milliseconds>,
  * a wait, or something that is asked of the gamepad: p<number>, the player whose it is from now on, m<low> <high> <milliseconds> and t<left> <right>
  * <milliseconds>, its rumble and its triggers', c<red> <green> <blue>, its light, s<0 or 1>, its sensors, and e<hex>, a
- * report of its own kind. Each is answered with the gamepad's state (see state.h). i is answered with what the gamepad
+ * report of its own kind. x stops SDL from asking for the last rumble again by itself. Each is answered with the gamepad's state (see state.h). i is answered with what the gamepad
  * is, n with how many milliseconds have passed and which gamepad it is, by a number, and l with what it has been sent since the last one and hasn't answered: w<hex> is a report and f<hex> a feature
  * report.
  */
@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "joystick/SDL_sysjoystick.h"
 #include "joystick/hidapi/SDL_hidapijoystick_c.h"
 #include "joystick/hidapi/SDL_hidapi_rumble.h"
 #include "misc/SDL_libusb.h"
@@ -337,6 +338,11 @@ int main(int argc, char **argv)
         }
         if (ask(pad, line)) {
             /* (Its state comes next.) */
+        } else if (line[0] == 'x') {
+            SDL_Joystick *joystick = SDL_GetGamepadJoystick(pad);
+            if (joystick) {
+                joystick->rumble_resend = 0;
+            }
         } else if (line[0] == 'e') {
             Report effect = read_hex(line + 1);
             SDL_SendGamepadEffect(pad, effect.data, effect.length);

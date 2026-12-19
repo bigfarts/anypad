@@ -2,9 +2,10 @@
 //! are HID devices of their own kind with their switch on PC. Each has four controllers.
 
 use super::controller::{EVER, Heard};
-use super::{Controller, Gone, Kind, STICKS, TRIGGERS, bytes, press};
+use super::{Controller, FIRST, Gone, Kind, STICKS, TRIGGERS, bytes, press};
 use crate::Button::{self, *};
 use crate::devices::ids::*;
+use crate::gamepad::{Ask, Connection, Info};
 use crate::pads::Pad;
 use std::time::Duration;
 
@@ -43,25 +44,61 @@ impl Ranges {
     }
 }
 
+/// What one is. `rumble` is whether the adapter has the power for its motor.
+fn info(controller: &Controller, connection: Connection, rumble: bool) -> Info {
+    let buttons = vec![South, East, West, North, Start, RightShoulder, DPadUp, DPadDown, DPadLeft, DPadRight, Misc3, Misc4];
+    Info { buttons, connection, rumble, ..controller.info().named("Nintendo GameCube Controller") }
+}
+
+/// One of Nintendo's.
+struct One {
+    ranges: Ranges,
+    connection: Connection,
+    rumbles: bool,
+}
+
 /// Nintendo's, whose every report has all four.
 fn nintendos(controller: &mut Controller) -> Result<(), Gone> {
     if controller.write(&[0x13]).is_err() {
         return Ok(());
     }
     controller.sleep(Duration::from_millis(10))?;
-    (0..CONTROLLERS as u8).for_each(|which| controller.found_in(which, controller.info(), None));
-    let mut here = [None; CONTROLLERS];
+    (0..CONTROLLERS as u8).for_each(|which| controller.found_in(which, info(controller, Connection::Wired, false), None));
+    let mut here = [const { None::<One> }; CONTROLLERS];
+    // What every motor does, with the report's number.
+    let mut motors = [0x11, 0, 0, 0, 0];
     loop {
-        let said = controller.attend(EVER, |report, _| (report.first() == Some(&0x21)).then(|| bytes::<36>(report, 1)).flatten())?;
-        let Heard::Said(places) = said else { continue };
-        for ((which, ranges), place) in (0..).zip(&mut here).zip(places.as_chunks::<9>().0) {
-            // (It is there on a wire or without one.)
-            if place[0] & 0x30 != 0 {
-                let pad = held(ranges.get_or_insert(Ranges::LEAST), place);
-                controller.holds_in(which, pad);
-            } else if ranges.take().is_some() {
-                controller.away_in(which);
+        let heard = controller.attend(EVER, |report, _| (report.first() == Some(&0x21)).then(|| bytes::<36>(report, 1)).flatten())?;
+        let before = motors;
+        match heard {
+            Heard::Said(places) => {
+                for ((which, one), place) in (0..).zip(&mut here).zip(places.as_chunks::<9>().0) {
+                    // (It is there on a wire or without one.)
+                    if place[0] & 0x30 == 0 {
+                        if one.take().is_some() {
+                            motors[1 + usize::from(which)] = 0;
+                            controller.away_in(which);
+                        }
+                        continue;
+                    }
+                    // (The motors' power comes over the adapter's second plug. A WaveBird has none.)
+                    let connection = if place[0] & 0x20 != 0 { Connection::Wireless } else { Connection::Wired };
+                    let rumbles = place[0] & 0x04 != 0 && connection == Connection::Wired;
+                    if !one.as_ref().is_some_and(|one| (one.connection, one.rumbles) == (connection, rumbles)) {
+                        controller.is_in(which, info(controller, connection, rumbles));
+                    }
+                    let one = one.get_or_insert(One { ranges: Ranges::LEAST, connection, rumbles });
+                    (one.connection, one.rumbles) = (connection, rumbles);
+                    controller.holds_in(which, held(&mut one.ranges, place));
+                }
             }
+            Heard::Asked(which, Ask::Rumble(sounds, _)) if here[usize::from(which)].as_ref().is_some_and(|one| one.rumbles) => {
+                motors[1 + usize::from(which)] = (sounds != [0; 2]).into();
+            }
+            Heard::Asked(..) | Heard::Time | Heard::Nothing => {}
+        }
+        if motors != before {
+            controller.send(&motors);
         }
     }
 }
@@ -77,32 +114,54 @@ fn held(ranges: &mut Ranges, place: &[u8; 9]) -> Pad {
     pad
 }
 
+/// How often EVORETRO's are told to keep their motors on. They stop soon after the last.
+const AGAIN: Duration = Duration::from_millis(16);
+
 /// EVORETRO's, whose every report has one. It doesn't say which are there.
 fn evoretros(controller: &mut Controller) -> Result<(), Gone> {
+    let first = controller.read(FIRST)?;
+    // (Those before their firmware's version 7 don't rumble.)
+    let rumbles = first.as_ref().is_some_and(|report| report.len() == NEW);
     // (Windows has a device for each.)
     let controllers = if cfg!(windows) { 1 } else { CONTROLLERS };
     for which in 0..controllers as u8 {
-        controller.found_in(which, controller.info(), None);
+        controller.found_in(which, info(controller, Connection::Wired, rumbles), None);
         controller.holds_in(which, Pad::default());
     }
     let mut ranges = [Ranges::LEAST; CONTROLLERS];
+    let mut held = |report: &[u8]| {
+        let (which, place, turned) = match report.len() {
+            NEW => (0, report, false),
+            // The ones before say which, and have its yellow stick the other way around.
+            10 => (usize::from(report[0]).checked_sub(1)?, &report[1..], true),
+            _ => return None,
+        };
+        let which = if cfg!(windows) { 0 } else { which };
+        Some((which as u8, held_on_pc(ranges.get_mut(which)?, place, turned)))
+    };
+    if let Some((which, pad)) = first.as_deref().and_then(&mut held) {
+        controller.holds_in(which, pad);
+    }
+    // (All have the same motor.)
+    let mut turns = false;
     loop {
-        let said = controller.attend(EVER, |report, _| {
-            let (which, place, turned) = match report.len() {
-                // Their firmware's version 7 has one controller, and
-                9 => (0, report, false),
-                // the ones before say which, and have its yellow stick the other way around.
-                10 => (usize::from(report[0]).checked_sub(1)?, &report[1..], true),
-                _ => return None,
-            };
-            let which = if cfg!(windows) { 0 } else { which };
-            Some((which, held_on_pc(ranges.get_mut(which)?, place, turned)))
-        })?;
-        if let Heard::Said((which, pad)) = said {
-            controller.holds_in(which as u8, pad);
+        match controller.attend(EVER, |report, _| held(report))? {
+            Heard::Said((which, pad)) => {
+                controller.holds_in(which, pad);
+                continue;
+            }
+            Heard::Asked(_, Ask::Rumble(sounds, _)) if rumbles && turns != (sounds != [0; 2]) => turns = !turns,
+            Heard::Time if turns => {}
+            Heard::Asked(..) | Heard::Time | Heard::Nothing => continue,
         }
+        let strength = if turns { 0xff } else { 0 };
+        controller.send(&[0, strength, strength]);
+        controller.wakes = turns.then(|| controller.now() + AGAIN);
     }
 }
+
+/// How long the reports of their newer firmware are.
+const NEW: usize = 9;
 
 fn held_on_pc(ranges: &mut Ranges, place: &[u8], turned: bool) -> Pad {
     let mut pad = Pad::default();

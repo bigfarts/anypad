@@ -1,15 +1,17 @@
 //! The Switch's controllers, the old consoles' controllers made for it, and the many made like them.
 
-use super::controller::{EVER, Heard};
-use super::{Controller, Gone, Listed, Kind, STICKS, TRIGGERS, address, bytes, dpad, press, stick, sticks, trigger_buttons, twelves};
-use crate::devices::{self, PadType, lists};
+use super::controller::{EVER, Said};
+use super::plain::{Plain, run};
+use super::{Controller, GRAVITY, Gone, Listed, Kind, STICKS, TRIGGERS, address, bytes, dpad, number, press, stick, sticks, trigger_buttons, twelves};
+use crate::devices::{self, PadType, UsbId, lists};
 use crate::devices::ids::*;
-use crate::gamepad::{Ask, Connection, Info, Sensed, Sensor, SensorInfo};
-use crate::pads::Pad;
+use crate::gamepad::{Ask, Battery, Connection, Info, Labels, Light, Power, Sensed, Sensor, SensorInfo};
+use crate::pads::{AXES, BUTTONS, Pad};
 use crate::{Axis, Button};
-use std::time::Duration;
+use std::io;
+use std::time::{Duration, Instant};
 
-pub(super) const SWITCH: Kind = Kind { may_be, run };
+pub(super) const SWITCH: Kind = Kind { may_be, run: switch };
 
 fn may_be(info: &Listed, pad_type: PadType) -> bool {
     match info.id {
@@ -81,6 +83,7 @@ impl Half {
         turned.set(Misc2, pad.held(Misc2));
         turned.set_axis(Axis::LeftX, sticks[0]);
         turned.set_axis(Axis::LeftY, sticks[1]);
+        turned.set_battery(pad.battery());
         turned
     }
 }
@@ -112,15 +115,11 @@ impl Half {
 
     /// What one is that is a gamepad by itself, by what it is as a half.
     pub fn alone(self, info: &Info) -> Info {
-        use Button::*;
-        let own = match self {
-            Half::Left => [LeftPaddle1, LeftPaddle2],
-            Half::Right => [RightPaddle1, RightPaddle2],
-        };
-        let shared = [South, East, West, North, Guide, Start, LeftStick, LeftShoulder, RightShoulder];
-        let mut buttons = [&shared[..], &own].concat();
-        buttons.extend(info.buttons.iter().filter(|button| **button == Misc2));
-        Info { buttons, axes: vec![Axis::LeftX, Axis::LeftY], ..info.clone() }
+        let mut all = Pad::default();
+        info.buttons.iter().for_each(|button| all.set(*button, true));
+        info.axes.iter().for_each(|axis| all.set_axis(*axis, 1.0));
+        let (buttons, axes) = used(&self.sideways(&all));
+        Info { buttons, axes, ..info.clone() }
     }
 
     /// What two are together.
@@ -144,6 +143,12 @@ impl Half {
     }
 }
 
+/// The buttons and axes that are at work.
+fn used(pad: &Pad) -> (Vec<Button>, Vec<Axis>) {
+    let buttons = BUTTONS.into_iter().filter(|button| pad.held(*button)).collect();
+    (buttons, AXES.into_iter().filter(|axis| pad.axis(*axis) != 0.0).collect())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Model {
     Pro,
@@ -159,17 +164,21 @@ enum Model {
 }
 
 impl Model {
-    /// What it is by the number it says, if it says one.
-    fn of(info: &Listed, said: Option<u8>) -> Model {
-        match (said.unwrap_or(0), info.id) {
+    /// The number of what it is, by the one it says, if it says one. 0 is for one that doesn't say.
+    fn number(info: &Listed, said: Option<u8>) -> u8 {
+        match (said, info.id) {
             // (The grip says so for a side with none in it.)
-            (0, (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP)) if said.is_some() => {
-                Model::JoyCon(if info.interface == Some(1) { Half::Left } else { Half::Right })
-            }
+            (Some(0), (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP)) => if info.interface == Some(1) { 1 } else { 2 },
+            // (Over USB it says it is a Pro Controller.)
+            (Some(3), (_, PRODUCT_NINTENDO_N64_CONTROLLER)) => 12,
+            _ => said.unwrap_or(0),
+        }
+    }
+
+    fn of(number: u8, id: UsbId) -> Model {
+        match (number, id) {
             (0, (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_LEFT)) | (1, _) => Model::JoyCon(Half::Left),
             (0, (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_RIGHT)) | (2, _) => Model::JoyCon(Half::Right),
-            // (Over USB it says it is a Pro Controller.)
-            (3, (_, PRODUCT_NINTENDO_N64_CONTROLLER)) => Model::N64,
             (7, _) => Model::Famicom(Half::Left),
             (8, _) => Model::Famicom(Half::Right),
             (9 | 10, _) => Model::Nes,
@@ -178,6 +187,11 @@ impl Model {
             (13, _) => Model::Genesis,
             _ => Model::Pro,
         }
+    }
+
+    /// Whether it is an old console's controller, which feels nothing.
+    fn is_old(self) -> bool {
+        !matches!(self, Model::Pro | Model::JoyCon(_) | Model::GameCube)
     }
 
     /// What it holds, of all a report has a place for. The old consoles' have their buttons in a Pro Controller's
@@ -275,144 +289,169 @@ const WHO: u8 = 0x02;
 const REPORTS: u8 = 0x03;
 const STORED: u8 = 0x10;
 const LIGHTS: u8 = 0x30;
+const HOME: u8 = 0x38;
+const SENSORS: u8 = 0x40;
+const MOTORS: u8 = 0x48;
+
+/// The kind of report that only tells it what its motors do.
+const RUMBLE: u8 = 0x10;
 
 /// A command that USB has and Bluetooth hasn't, to send reports over it.
 const USE_USB: [u8; 2] = [0x80, 4];
 
-fn run(controller: &mut Controller) -> Result<(), Gone> {
+fn switch(controller: &mut Controller) -> Result<(), Gone> {
     let id = controller.listed.id;
     let input_only = devices::kind(id) == devices::Kind::SwitchInputOnly;
-    let (mut serial, mut simple, mut count) = (None, false, 0);
-    let mut reports = Reports {
-        model: if lists::GAMECUBE.contains(&id) { Model::GameCube } else { Model::Pro },
-        input_only,
-        ranges: [Range::PLAIN; 4],
-        plain: [Range::PLAIN; 4],
-        whole: false,
-    };
+    let mut talk = Talk::to(id);
+    let (mut ranges, mut feeling, mut number) = ([Range::PLAIN; 4], None, 0);
+    let mut info = controller.info();
+    let mut model = if lists::GAMECUBE.contains(&id) { Model::GameCube } else { Model::Pro };
     if !input_only {
-        let Some(found) = set_up(controller) else { return Ok(()) };
-        (serial, reports.ranges, simple, count) = (found.serial, found.ranges, found.simple, found.count);
-        if reports.model != Model::GameCube {
-            reports.model = found.model;
-        }
+        let Some((model_number, address)) = talk.set_up(controller, &mut ranges, &mut feeling) else { return Ok(()) };
+        (number, model) = (model_number, Model::of(model_number, id));
+        info = about(controller, number, model);
+        info.serial = address.or(info.serial);
     }
-    let info = controller.info();
-    controller.found_half(Info { serial: serial.or(info.serial.clone()), ..info }, if let Model::JoyCon(half) = reports.model { Some(half) } else { None });
-    controller.holds(Pad::default());
+    // Nintendo's own have a ring around the home button that can be lit, of any brightness. (Others' may not, and turn
+    // themselves off if it is asked for.)
+    let own = matches!((number, id), (1..=3, _) | (0, (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_PRO))) || (number == 0 && matches!(model, Model::JoyCon(_)));
+    let mut all = Pad::default();
+    BUTTONS.into_iter().for_each(|button| all.set(button, true));
+    AXES.into_iter().for_each(|axis| all.set_axis(axis, 1.0));
+    let (buttons, axes) = used(&model.own(&all));
+    let info = Info {
+        buttons,
+        axes,
+        rumble: own && !input_only,
+        light: if own && !input_only && model != Model::JoyCon(Half::Left) { Light::White } else { Light::None },
+        player_light: !input_only,
+        ..if feeling.is_some() { info.sensing(200.0) } else { info }
+    };
+    let simple = matches!(talk.first, None | Some(SIMPLE)) && !input_only;
     let _changed = simple.then(|| controller.changed());
-    let gone = read(controller, &mut reports, &mut count);
-    if simple && !controller.wanted() {
-        // Others may only know the reports it started with.
-        let _ = Talk::to(controller, &mut count).tell(REPORTS, &[SIMPLE]);
-    }
-    gone
+    let switch = Switch {
+        model,
+        input_only,
+        bluetooth: controller.listed.bluetooth,
+        grip: id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP),
+        ring: own,
+        ranges,
+        plain: [Range::PLAIN; 4],
+        talk,
+        feeling,
+        start: controller.now(),
+        waits: [0; 2],
+        stops: false,
+        turns: false,
+        told: None,
+    };
+    run(controller, info, None, switch)
 }
 
-fn read(controller: &mut Controller, reports: &mut Reports, count: &mut u8) -> Result<(), Gone> {
-    let (id, bluetooth, input_only) = (controller.listed.id, controller.listed.bluetooth, reports.input_only);
-    loop {
-        // How long it may say nothing at all. (With simple reports it says only what changes.)
-        let quiet = match (bluetooth, reports.whole) {
-            _ if input_only => EVER,
-            (true, true) => Duration::from_secs(3),
-            (true, false) => EVER,
-            (false, _) if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) => EVER,
-            (false, _) => Duration::from_millis(100),
-        };
-        match controller.attend(quiet, |report, _| Some(reports.held(report)))? {
-            Heard::Said(Some(pad)) => controller.holds(pad),
-            Heard::Asked(_, Ask::Player(Some(player))) if !input_only => {
-                Talk::to(controller, count).command(LIGHTS, &[lights(player)]);
-            }
-            Heard::Said(None) | Heard::Asked(..) | Heard::Time => {}
-            Heard::Nothing if bluetooth => controller.away(),
-            // (Steam may have stopped it.)
-            Heard::Nothing => drop(send(controller, &USE_USB)),
-        }
+/// What one is by its number. Most are known by the id that Nintendo's have then.
+fn about(controller: &Controller, number: u8, model: Model) -> Info {
+    let (name, product) = match (number, model) {
+        (_, Model::JoyCon(Half::Left)) => ("Nintendo Switch Joy-Con (L)", Some(PRODUCT_NINTENDO_SWITCH_JOYCON_LEFT)),
+        (_, Model::JoyCon(Half::Right)) => ("Nintendo Switch Joy-Con (R)", Some(PRODUCT_NINTENDO_SWITCH_JOYCON_RIGHT)),
+        (3 | 6, _) => ("Nintendo Switch Pro Controller", Some(PRODUCT_NINTENDO_SWITCH_PRO)),
+        (0, _) if controller.listed.id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_PRO) => ("Nintendo Switch Pro Controller", None),
+        (7, _) => ("Nintendo Family Computer Controller (1)", None),
+        (8, _) => ("Nintendo Family Computer Controller (2)", None),
+        (9, _) => ("Nintendo NES Controller (L)", None),
+        (10, _) => ("Nintendo NES Controller (R)", None),
+        (11, _) => ("Nintendo SNES Controller", Some(PRODUCT_NINTENDO_SNES_CONTROLLER)),
+        (12, _) => ("Nintendo N64 Controller", Some(PRODUCT_NINTENDO_N64_CONTROLLER)),
+        (13, _) => ("Nintendo SEGA Genesis Controller", Some(PRODUCT_NINTENDO_SEGA_GENESIS_CONTROLLER)),
+        _ => ("", None),
+    };
+    let mut info = match product.filter(|_| number != 0) {
+        Some(product) => Info { name: name.into(), ..Listed { id: (VENDOR_NINTENDO, product), ..controller.listed.clone() }.info(controller.pad_type) },
+        None if name.is_empty() => controller.info(),
+        None => controller.info().named(name),
+    };
+    if number == 11 {
+        // (It is no Switch Pro Controller, but its buttons are where that has them.)
+        info.labels = Labels::Nintendo;
     }
+    info.guid.0[15] = number;
+    info
 }
 
-/// What is found of a controller before it is read.
-struct Found {
-    model: Model,
-    serial: Option<String>,
-    ranges: [Range; 4],
-    /// Whether it had simple reports, as far as is known.
-    simple: bool,
-    /// How many commands it has been sent.
-    count: u8,
-}
-
-fn set_up(controller: &mut Controller) -> Option<Found> {
-    let info = controller.listed.clone();
-    let mut count = 0;
-    let mut talk = Talk::to(controller, &mut count);
-    let who = talk.who();
-    let model = Model::of(&info, who.map(|(model, _)| model));
-    if cfg!(target_os = "macos") {
-        // (macOS has things to ask it too.)
-        talk.hear(Duration::from_millis(250), |_| false);
-    }
-    if !info.bluetooth {
-        talk.plug()?;
-    }
-    let ranges = talk.ranges()?;
-    // Over Bluetooth it starts with the simple reports, where a Joy-Con's stick is a d-pad.
-    let kind = if talk.sent == Some(WHOLE_AND_MORE) { WHOLE_AND_MORE } else { WHOLE };
-    let simple = matches!(talk.sent, None | Some(SIMPLE));
-    talk.command(REPORTS, &[kind]);
-    if !info.bluetooth {
-        send(talk.controller, &USE_USB).ok()?;
-    }
-    Some(Found { model, serial: who.map(|(_, serial)| address(serial)), ranges, simple, count })
-}
-
-/// What is asked of a controller, mostly before it is read.
-struct Talk<'a, 'b> {
-    controller: &'a mut Controller<'b>,
+/// How a controller is told and asked things.
+struct Talk {
     /// How often to ask before it must have no answer.
     tries: usize,
-    /// What its motors do, which goes with every command.
+    /// What its motors do when they are still.
     still: [u8; 4],
+    /// What its left and its right motor do, which goes with every command.
+    motors: [[u8; 4]; 2],
     /// How many commands it has been sent, up to 16.
-    count: &'a mut u8,
-    /// The kind of reports it sent by itself, if it did.
-    sent: Option<u8>,
+    count: u8,
+    /// The kind of reports it sent by itself, if it did, and the kind it sends now.
+    first: Option<u8>,
+    kind: Option<u8>,
 }
 
-impl<'a, 'b> Talk<'a, 'b> {
-    fn to(controller: &'a mut Controller<'b>, count: &'a mut u8) -> Talk<'a, 'b> {
-        let id = controller.listed.id;
-        Talk {
-            controller,
-            tries: if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) { 20 } else { 5 },
-            // (Each is stillness to all but a few, which take one for noise or don't start with the other.)
-            still: if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_N64_CONTROLLER) { [0x00, 0x00, 0x01, 0x40] } else { [0x00, 0x01, 0x40, 0x40] },
-            count,
-            sent: None,
+impl Talk {
+    fn to(id: UsbId) -> Talk {
+        // (Each is stillness to all but a few, which take one for noise or don't start with the other.)
+        let still = if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_N64_CONTROLLER) { [0x00, 0x00, 0x01, 0x40] } else { [0x00, 0x01, 0x40, 0x40] };
+        let tries = if id == (VENDOR_NINTENDO, PRODUCT_NINTENDO_SWITCH_JOYCON_GRIP) { 20 } else { 5 };
+        Talk { tries, still, motors: [still; 2], count: 0, first: None, kind: None }
+    }
+
+    /// Ask what it is and where its sticks go, and have it send whole reports. Its number and its address are returned.
+    fn set_up(&mut self, controller: &mut Controller, ranges: &mut [Range; 4], feeling: &mut Option<Feeling>) -> Option<(u8, Option<String>)> {
+        let info = controller.listed.clone();
+        let who = self.who(controller);
+        let number = Model::number(&info, who.map(|(number, _)| number));
+        if cfg!(target_os = "macos") {
+            // (macOS has things to ask it too.)
+            self.hear(controller, Duration::from_millis(250), |_| false);
+        }
+        if !info.bluetooth {
+            self.plug(controller)?;
+        }
+        *ranges = self.ranges(controller)?;
+        let realmz = info.id == (VENDOR_PDP, PRODUCT_PDP_REALMZ_WIRELESS);
+        if !Model::of(number, info.id).is_old() && !realmz {
+            *feeling = Some(Feeling::new(self.scales(controller)));
+        }
+        self.command(controller, MOTORS, &[1]);
+        // Over Bluetooth it starts with the simple reports, where a Joy-Con's stick is a d-pad.
+        self.have_whole(controller);
+        if !info.bluetooth {
+            send(controller, &USE_USB).ok()?;
+        }
+        Some((number, who.map(|(_, address)| address).filter(|address| *address != [0; 6]).map(address)))
+    }
+
+    /// Have it send whole reports, of the kind it started with if it did.
+    fn have_whole(&mut self, controller: &mut Controller) {
+        let kind = if self.first == Some(WHOLE_AND_MORE) { WHOLE_AND_MORE } else { WHOLE };
+        if self.kind.replace(kind) != Some(kind) {
+            self.command(controller, REPORTS, &[kind]);
         }
     }
 
     /// Wait for a report that is wanted, for so long at most. (If the controller has gone, sending the next command
     /// fails.)
-    fn hear(&mut self, wait: Duration, wanted: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
-        let sent = &mut self.sent;
+    fn hear(&mut self, controller: &mut Controller, wait: Duration, wanted: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
         let heard = |report: &[u8]| {
-            if let Some(kind @ (WHOLE | WHOLE_AND_MORE | SIMPLE)) = report.first().copied() {
-                sent.get_or_insert(kind);
+            if let Some(kind @ (WHOLE | WHOLE_AND_MORE | SIMPLE)) = report.first().copied() && self.first.is_none() {
+                (self.first, self.kind) = (Some(kind), Some(kind));
             }
             wanted(report).then(|| report.to_vec())
         };
-        self.controller.hear(wait, heard).ok().flatten()
+        controller.hear(wait, heard).ok().flatten()
     }
 
     /// Send a command till it is answered.
-    fn ask(&mut self, send: impl Fn(&mut Self) -> std::io::Result<()>, answers: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+    fn ask(&mut self, controller: &mut Controller, send: impl Fn(&mut Self, &mut Controller) -> io::Result<()>, answers: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
         for _ in 0..self.tries {
-            send(self).ok()?;
+            send(self, controller).ok()?;
             // (An answer takes about 30 ms.)
-            if let Some(answer) = self.hear(Duration::from_millis(100), &answers) {
+            if let Some(answer) = self.hear(controller, Duration::from_millis(100), &answers) {
                 return Some(answer);
             }
         }
@@ -420,20 +459,21 @@ impl<'a, 'b> Talk<'a, 'b> {
     }
 
     /// A command of USB's.
-    fn ask_usb(&mut self, command: u8) -> Option<Vec<u8>> {
-        self.ask(|talk| send(talk.controller, &[0x80, command]), |report| report.starts_with(&[0x81, command]))
+    fn ask_usb(&mut self, controller: &mut Controller, command: u8) -> Option<Vec<u8>> {
+        self.ask(controller, |_, controller| send(controller, &[0x80, command]), |report| report.starts_with(&[0x81, command]))
     }
 
-    /// Send a command, whatever the answer is.
-    fn tell(&mut self, command: u8, with: &[u8]) -> std::io::Result<()> {
-        let report = [&[0x01, *self.count], &self.still[..], &self.still, &[command], with].concat();
-        *self.count = (*self.count + 1) % 16;
-        send(self.controller, &report)
+    /// Send a report that says what its motors do, and maybe has a command, whatever the answer is.
+    fn tell(&mut self, controller: &mut Controller, kind: u8, command: &[u8]) -> io::Result<()> {
+        let report = [&[kind, self.count], self.motors.as_flattened(), command].concat();
+        self.count = (self.count + 1) % 16;
+        send(controller, &report)
     }
 
-    fn command(&mut self, command: u8, with: &[u8]) -> Option<Vec<u8>> {
+    fn command(&mut self, controller: &mut Controller, command: u8, with: &[u8]) -> Option<Vec<u8>> {
         self.ask(
-            |talk| talk.tell(command, with),
+            controller,
+            |talk, controller| talk.tell(controller, 0x01, &[&[command], with].concat()),
             |report| {
                 // (Where it is asked for something stored, the answer says what again.)
                 let stored = command != STORED || report.get(15..).is_some_and(|report| report.starts_with(with));
@@ -443,12 +483,12 @@ impl<'a, 'b> Talk<'a, 'b> {
     }
 
     /// The number of what it is, and its address.
-    fn who(&mut self) -> Option<(u8, [u8; 6])> {
-        if self.controller.listed.bluetooth {
-            let answer = self.command(WHO, &[])?;
+    fn who(&mut self, controller: &mut Controller) -> Option<(u8, [u8; 6])> {
+        if controller.listed.bluetooth {
+            let answer = self.command(controller, WHO, &[])?;
             Some((*answer.get(17)?, bytes(&answer, 19)?))
         } else {
-            let answer = self.ask_usb(0x01)?;
+            let answer = self.ask_usb(controller, 0x01)?;
             let mut address: [u8; 6] = bytes(&answer, 4)?;
             address.reverse();
             Some((answer[3], address))
@@ -456,28 +496,28 @@ impl<'a, 'b> Talk<'a, 'b> {
     }
 
     /// Have it listen to commands over USB.
-    fn plug(&mut self) -> Option<()> {
-        self.ask_usb(0x02)?;
+    fn plug(&mut self, controller: &mut Controller) -> Option<()> {
+        self.ask_usb(controller, 0x02)?;
         // (Some have no answer to these, and work.)
-        self.ask_usb(0x03);
-        self.ask_usb(0x02);
-        send(self.controller, &USE_USB).ok()
+        self.ask_usb(controller, 0x03);
+        self.ask_usb(controller, 0x02);
+        send(controller, &USE_USB).ok()
     }
 
-    fn stored<const N: usize>(&mut self, at: u16) -> Option<[u8; N]> {
+    fn stored<const N: usize>(&mut self, controller: &mut Controller, at: u16) -> Option<[u8; N]> {
         let [low, high] = at.to_le_bytes();
-        bytes(&self.command(STORED, &[low, high, 0, 0, N as u8])?, 20)
+        bytes(&self.command(controller, STORED, &[low, high, 0, 0, N as u8])?, 20)
     }
 
     /// Where its sticks go, by its owner if they have set that and by its maker if not.
-    fn ranges(&mut self) -> Option<[Range; 4]> {
+    fn ranges(&mut self, controller: &mut Controller) -> Option<[Range; 4]> {
         // Two sticks, each after the two bytes that say it is set.
-        let set: Option<[u8; 22]> = self.stored(0x8010);
-        let owners = |at: usize| set.filter(|set| set[at..at + 2] == [0xb2, 0xa1]).and_then(|set| bytes(&set, at + 2));
+        let set: Option<[u8; 22]> = self.stored(controller, 0x8010);
+        let owners = |at: usize| set.filter(|set| set[at..at + 2] == IS_SET).and_then(|set| bytes(&set, at + 2));
         let (left, right): ([u8; 9], [u8; 9]) = match (owners(0), owners(11)) {
             (Some(left), Some(right)) => (left, right),
             (left, right) => {
-                let made: [u8; 18] = self.stored(0x603d)?;
+                let made: [u8; 18] = self.stored(controller, 0x603d)?;
                 (left.or(bytes(&made, 0))?, right.or(bytes(&made, 9))?)
             }
         };
@@ -488,7 +528,28 @@ impl<'a, 'b> Talk<'a, 'b> {
         let right = [[x, below_x, above_x], [y, below_y, above_y]];
         Some([left[0], left[1], right[0], right[1]].map(Range::found))
     }
+
+    /// How much one more is of each number its sensors say: three for how it speeds up, and three for how it turns.
+    fn scales(&mut self, controller: &mut Controller) -> [f32; 6] {
+        const USUAL: [f32; 2] = [1.0 / 4096.0, 1.0 / 14.2842];
+        // Each has three for when it lay still, and three for a known strength.
+        let made: Option<[u8; 24]> = self.stored(controller, 0x6020);
+        let set: Option<[u8; 20]> = if made.is_some() { self.stored(controller, 0x8026) } else { None };
+        let set = set.filter(|set| set[..2] == IS_SET);
+        std::array::from_fn(|at| {
+            let (kind, axis) = (at / 3, at % 3);
+            let one = made.and_then(|made| {
+                let still = set.map_or(number(&made, kind * 12 + axis * 2), |set| number(&set, 2 + kind * 12 + axis * 2));
+                let strong = number(&made, kind * 12 + 6 + axis * 2);
+                (strong != still).then(|| [4.0, 936.0][kind] / (strong - still))
+            });
+            one.unwrap_or(USUAL[kind]) * [GRAVITY, std::f32::consts::PI / 180.0][kind]
+        })
+    }
 }
+
+/// What comes before something its owner has set.
+const IS_SET: [u8; 2] = [0xb2, 0xa1];
 
 /// Send a command, which is as long as every other.
 fn send(controller: &mut Controller, command: &[u8]) -> std::io::Result<()> {
@@ -497,19 +558,111 @@ fn send(controller: &mut Controller, command: &[u8]) -> std::io::Result<()> {
     controller.write(&report)
 }
 
-/// What a controller's reports are read by.
-struct Reports {
+/// How strong a motor is asked to be, up to [`u16::MAX`], for each of the strengths it has.
+const STRENGTHS: [u16; 101] = [
+    0, 514, 775, 921, 1096, 1303, 1550, 1843, 2192, 2606, 3100, 3686, 4383, 5213, 6199, 7372, 7698, 8039, 8395, 8767, 9155, 9560, 9984, 10426, 10887,
+    11369, 11873, 12398, 12947, 13520, 14119, 14744, 15067, 15397, 15734, 16079, 16431, 16790, 17158, 17534, 17918, 18310, 18711, 19121, 19540, 19967,
+    20405, 20851, 21308, 21775, 22251, 22739, 23236, 23745, 24265, 24797, 25340, 25894, 26462, 27041, 27633, 28238, 28856, 29488, 30134, 30794, 31468,
+    32157, 32861, 33581, 34316, 35068, 35836, 36620, 37422, 38242, 39079, 39935, 40809, 41703, 42616, 43549, 44503, 45477, 46473, 47491, 48531, 49593,
+    50679, 51789, 52923, 54082, 55266, 56476, 57713, 58977, 60268, 61588, 62936, 64315, 65535,
+];
+
+/// What a motor is told, to make a low sound and a high one as loud as that.
+fn sounds(motors: [u16; 2]) -> [u8; 4] {
+    let [low, high] = motors.map(|strength| STRENGTHS.partition_point(|most| *most < strength) as u8);
+    // (The other bits are how low and how high.)
+    [0x74, high * 2, 0x3d | (low % 2) << 7, 0x40 + low / 2]
+}
+
+/// How bright the home button's ring is, up to 15, for a light's red, green and blue.
+fn brightness(color: [u8; 3]) -> u8 {
+    let percent = (f32::from(color.into_iter().max().unwrap_or(0)) / 255.0 * 100.0) as u8;
+    if percent < 65 { (percent + 5 * u8::from(percent > 0)) / 10 } else { (15.0 * (f32::from(percent) / 100.0).powf(2.13)).ceil() as u8 }
+}
+
+/// What a controller's sensors feel.
+struct Feeling {
+    scales: [f32; 6],
+    /// Whether somebody wants to know.
+    is_wanted: bool,
+    /// How long it is from one to the next, which is what it has been so far, and when the last was.
+    apart: Duration,
+    at: Duration,
+    /// How many there were since then, to find that out.
+    count: u32,
+    since: Duration,
+    /// Whether they ever said anything, and when they were last turned on as they had stopped.
+    works: bool,
+    has_stopped: bool,
+    started: Duration,
+}
+
+impl Feeling {
+    fn new(scales: [f32; 6]) -> Feeling {
+        let zero = Duration::ZERO;
+        Feeling { scales, is_wanted: false, apart: Duration::from_millis(5), at: zero, count: 0, since: zero, works: false, has_stopped: false, started: zero }
+    }
+
+    /// Take the three that a report has, the last of which comes first. `right` is for a right Joy-Con, whose sensors are
+    /// the other way around.
+    fn take(&mut self, report: &[u8], now: Duration, right: bool, said: &mut Said) {
+        let Some(three) = bytes::<36>(report, 0).filter(|_| self.is_wanted) else { return };
+        if three[..6] == [0; 6] {
+            // (Something has turned them off.)
+            self.has_stopped = self.works;
+            return;
+        }
+        self.works = true;
+        self.count += 3;
+        if self.count >= 1000 {
+            self.apart = (now - self.since) / self.count;
+            (self.count, self.since) = (0, now);
+        }
+        let way = if right { 1.0 } else { -1.0 };
+        for one in three.as_chunks::<12>().0.iter().rev() {
+            self.at += self.apart;
+            let felt = |kind: usize| {
+                let [x, y, z] = std::array::from_fn(|axis| number(one, (kind * 3 + axis) * 2) * self.scales[kind * 3 + axis]);
+                [way * y, -way * z, -x]
+            };
+            said.feels(self.at, felt(1), felt(0));
+        }
+    }
+}
+
+struct Switch {
     model: Model,
     /// Whether it says what it holds and no more, and listens to nothing.
     input_only: bool,
+    bluetooth: bool,
+    /// Whether it is the Joy-Cons' grip, which says nothing for a side with none in it.
+    grip: bool,
+    /// Whether the home button has a light.
+    ring: bool,
     ranges: [Range; 4],
     plain: [Range; 4],
-    /// Whether the last was a whole one.
-    whole: bool,
+    talk: Talk,
+    feeling: Option<Feeling>,
+    start: Instant,
+    /// What the motors are to do next, and whether they are to stop after that. They were told something too shortly ago.
+    waits: [u16; 2],
+    stops: bool,
+    turns: bool,
+    told: Option<Instant>,
 }
 
-impl Reports {
-    fn held(&mut self, report: &[u8]) -> Option<Pad> {
+/// How far apart the motors can be told something. (More often, some miss it or turn themselves off.)
+const APART: Duration = Duration::from_millis(30);
+
+/// How often they are told to go on.
+const AGAIN: Duration = Duration::from_millis(50);
+
+impl Plain for Switch {
+    fn read(&mut self, report: &[u8], now: Duration, said: &mut Said) -> Option<()> {
+        // (Not an answer, which comes between the others.)
+        if !self.input_only && report.first() != Some(&0x21) {
+            self.talk.kind = report.first().copied();
+        }
         let pad = match report {
             _ if self.input_only => {
                 let [first, second, around, places @ ..] = bytes::<7>(report, 0)?;
@@ -517,13 +670,160 @@ impl Reports {
                 sticks(&mut pad, places.map(stick));
                 pad
             }
-            [kind @ (WHOLE | WHOLE_AND_MORE | SIMPLE), state @ ..] => {
-                self.whole = *kind != SIMPLE;
-                if self.whole { self.whole(state)? } else { self.simple(state)? }
+            [WHOLE | WHOLE_AND_MORE, state @ ..] => {
+                let mut pad = self.whole(state)?;
+                if let (Some(feeling), Some(state)) = (&mut self.feeling, state.get(12..)) {
+                    feeling.take(state, now, self.model == Model::JoyCon(Half::Right), said);
+                }
+                // (Eight is full.)
+                let left = (state[1] >> 5) * 2;
+                let power = match state[1] & 0x10 != 0 {
+                    true if left == 8 => Power::Charged,
+                    true => Power::Charging,
+                    false => Power::Battery,
+                };
+                pad.set_battery(Battery { power, percent: Some((f32::from(left.min(8)) / 8.0 * 100.0).round() as u8) });
+                pad
             }
+            [SIMPLE, state @ ..] => self.simple(state)?,
             _ => return None,
         };
-        Some(self.model.own(&pad))
+        let battery = if pad.battery() == Battery::default() { said.pad.battery() } else { pad.battery() };
+        said.pad = self.model.own(&pad);
+        said.pad.set_battery(battery);
+        Some(())
+    }
+
+    fn heard(&mut self, controller: &mut Controller) {
+        let now = controller.now() - self.start;
+        if let Some(feeling) = &mut self.feeling
+            && std::mem::take(&mut feeling.has_stopped)
+            && now >= feeling.started + Duration::from_secs(3)
+        {
+            feeling.started = now;
+            self.talk.command(controller, SENSORS, &[1]);
+        }
+    }
+
+    fn does(&mut self, controller: &mut Controller, ask: Ask) {
+        match ask {
+            _ if self.input_only => {}
+            Ask::Player(player) => drop(self.talk.command(controller, LIGHTS, &[player.map_or(0, lights)])),
+            Ask::Rumble(motors, _) => self.rumble(controller, motors),
+            Ask::Light(color) if self.ring && self.model != Model::JoyCon(Half::Left) => {
+                let light = brightness(color) << 4;
+                // (Once, for good.)
+                self.talk.command(controller, HOME, &[0x01, light, light, 0]);
+            }
+            Ask::Sensors(wanted) => {
+                let now = controller.now() - self.start;
+                if let Some(feeling) = &mut self.feeling {
+                    (feeling.is_wanted, feeling.count, feeling.since) = (wanted, 0, now);
+                    self.talk.have_whole(controller);
+                    self.talk.command(controller, SENSORS, &[wanted.into()]);
+                }
+            }
+            Ask::Send(report) => self.send(controller, &report),
+            Ask::Light(_) | Ask::RumbleTriggers(..) => {}
+        }
+    }
+
+    fn wakes(&mut self, controller: &mut Controller) {
+        if self.waits != [0; 2] {
+            let motors = std::mem::take(&mut self.waits);
+            self.turn(controller, motors);
+        } else if std::mem::take(&mut self.stops) {
+            self.turn(controller, [0; 2]);
+        } else if self.turns {
+            self.tell_motors(controller);
+        }
+    }
+
+    /// How long it may say nothing at all. (With simple reports it says only what changes.)
+    fn patience(&self) -> Duration {
+        match (self.bluetooth, self.talk.kind) {
+            _ if self.input_only => EVER,
+            (true, Some(SIMPLE)) => EVER,
+            (true, _) => Duration::from_secs(3),
+            (false, _) if self.grip => EVER,
+            (false, _) => Duration::from_millis(100),
+        }
+    }
+
+    fn silent(&mut self, controller: &mut Controller) {
+        if !self.bluetooth {
+            // (Steam may have stopped it.)
+            let _ = send(controller, &USE_USB);
+            return;
+        }
+        if let Some(feeling) = &mut self.feeling {
+            feeling.is_wanted = false;
+        }
+        (self.waits, self.stops, self.turns, controller.wakes) = ([0; 2], false, false, None);
+        self.talk.motors = [self.talk.still; 2];
+        controller.away();
+    }
+
+    fn half(&self) -> Option<Half> {
+        if let Model::JoyCon(half) = self.model { Some(half) } else { None }
+    }
+
+    fn is_left(&mut self, controller: &mut Controller) {
+        if !self.input_only && matches!(self.talk.first, None | Some(SIMPLE)) {
+            // Others may only know the reports it started with.
+            let _ = self.talk.tell(controller, 0x01, &[REPORTS, SIMPLE]);
+        }
+    }
+}
+
+impl Switch {
+    fn rumble(&mut self, controller: &mut Controller, motors: [u16; 2]) {
+        if self.told.is_none_or(|told| controller.now() >= told + APART) {
+            return self.turn(controller, motors);
+        }
+        if motors == [0; 2] {
+            // (What waits is done first, so that the shortest is felt.)
+            self.stops = true;
+        } else {
+            (self.waits, self.stops) = (self.waits.max(motors), false);
+        }
+        self.plan(controller);
+    }
+
+    fn turn(&mut self, controller: &mut Controller, motors: [u16; 2]) {
+        self.turns = motors != [0; 2];
+        self.talk.motors = [if self.turns { sounds(motors) } else { self.talk.still }; 2];
+        self.tell_motors(controller);
+    }
+
+    fn tell_motors(&mut self, controller: &mut Controller) {
+        let _ = self.talk.tell(controller, RUMBLE, &[]);
+        self.told = Some(controller.now());
+        self.plan(controller);
+    }
+
+    /// When the motors are to be told something next.
+    fn plan(&self, controller: &mut Controller) {
+        let wait = if self.waits != [0; 2] || self.stops { Some(APART) } else { self.turns.then_some(AGAIN) };
+        controller.wakes = self.told.zip(wait).map(|(told, wait)| told + wait);
+    }
+
+    /// Send a game's own report: what the motors do, or a command and what goes with it.
+    fn send(&mut self, controller: &mut Controller, report: &[u8]) {
+        match report {
+            [RUMBLE, _, motors @ ..] if motors.len() == 8 => {
+                self.talk.motors.as_flattened_mut().copy_from_slice(motors);
+                (self.waits, self.stops) = ([0; 2], false);
+                self.tell_motors(controller);
+            }
+            // (One that isn't for the motors, and is as long as those that are.)
+            _ if report.len() == 10 => {}
+            // (It would stop sending reports over USB.)
+            [REPORTS, ..] if !self.bluetooth => {}
+            [HOME, ..] if !self.ring => {}
+            [command, with @ ..] if (1..=38).contains(&with.len()) => drop(self.talk.command(controller, *command, with)),
+            _ => {}
+        }
     }
 
     fn whole(&mut self, state: &[u8]) -> Option<Pad> {
@@ -630,7 +930,19 @@ pub(super) mod tests {
             (format!("01{any}02"), answer(0x02, &[4, 0, model, 2, 1, 2, 3, 4, 5, 6])),
             (format!("01{any}103d600000"), answer(0x10, &[&[0x3d, 0x60, 0, 0, 18], &sticks[..]].concat())),
             (format!("01{any}03"), answer(0x03, &[])),
+            (format!("01{any}48"), answer(0x48, &[])),
+            (format!("01{any}1020600000"), answer(0x10, &[&[0x20, 0x60, 0, 0, 24], &numbers(&[10, -20, 30, 16400, 16300, 16200, 5, -6, 7, 13300, 13400, 13500])[..]].concat())),
         ]
+    }
+
+    fn numbers(numbers: &[i16]) -> Vec<u8> {
+        numbers.iter().flat_map(|number| number.to_le_bytes()).collect()
+    }
+
+    /// The answer of one whose owner has set how its sensors lie still.
+    pub fn owners_sensors() -> (String, Vec<u8>) {
+        let set = [vec![0xb2, 0xa1], numbers(&[100, 200, -300, 0, 0, 0, 40, -50, 60])].concat();
+        (format!("01{}1026800000", "..".repeat(9)), [&[0x21][..], &[0; 12], &[0x80, 0x10, 0x26, 0x80, 0, 0, 20], &set].concat())
     }
 
     /// The answer of one whose owner has set how far its left stick goes, or both.
@@ -673,6 +985,35 @@ pub(super) mod tests {
         script.answers.push(owners(false));
         let pad = Bench::new(pro(), script, &[]).says(&whole([0; 3], [2145, 2100, 2350, 2000])).unwrap();
         assert_eq!(STICKS.map(|axis| pad.axis(axis)), [0.5, 0.0, 0.5, 0.0]);
+    }
+
+    /// Its motors are told something new at most every 30 ms, the strongest of what was asked since, and again every 50 ms
+    /// while they turn.
+    #[test]
+    fn its_motors_are_told_now_and_then() {
+        let mut bench = Bench::new(pro(), Script { answers: answers(3), ..Script::default() }, &[]);
+        let told = |bench: &mut Bench| -> Vec<[u8; 4]> {
+            let reports = bench.written.drain(..).filter(|report| report[0] == RUMBLE);
+            reports.map(|report| [report[2], report[3], report[4], report[5]]).collect()
+        };
+        let shake = |bench: &mut Bench, low: u16| bench.asks(Ask::Rumble([low, 0], Duration::from_secs(1)));
+        told(&mut bench);
+        for low in [0x4000, 0xffff, 0x8000] {
+            shake(&mut bench, low);
+        }
+        assert_eq!(told(&mut bench), [sounds([0x4000, 0])]);
+        bench.wait(Duration::from_millis(30));
+        assert_eq!(told(&mut bench), [sounds([0xffff, 0])]);
+        bench.wait(Duration::from_millis(100));
+        assert_eq!(told(&mut bench), [sounds([0xffff, 0]); 2]);
+        shake(&mut bench, 0);
+        bench.wait(Duration::from_secs(1));
+        assert_eq!(told(&mut bench), [[0x00, 0x01, 0x40, 0x40]]);
+
+        // A game's own.
+        let report = [RUMBLE, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+        bench.asks(Ask::Send(report.into()));
+        assert_eq!(told(&mut bench), [[1, 2, 3, 4]]);
     }
 
     /// It shows whose it is, and has its simple reports back when nobody wants it any more.

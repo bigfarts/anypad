@@ -131,8 +131,10 @@ impl<'a> Controller<'a> {
         loop {
             let (now, wanted) = (self.device.now(), self.line.wanted());
             if let Some((which, ask)) = self.asked.next(self.line, now) {
-                if let Ask::Sensors(senses) = ask {
-                    self.senses = senses;
+                if let Ask::Sensors(senses) = ask
+                    && std::mem::replace(&mut self.senses, senses) == senses
+                {
+                    continue;
                 }
                 return Ok(Heard::Asked(which, ask));
             }
@@ -222,7 +224,12 @@ impl<'a> Controller<'a> {
 
     /// More is known of what it is now.
     pub fn is(&mut self, info: Info) {
-        self.line.tell(0, News::Is(info.into()));
+        self.is_in(0, info);
+    }
+
+    /// Or of what one of several is.
+    pub fn is_in(&mut self, which: u8, info: Info) {
+        self.line.tell(which, News::Is(info.into()));
     }
 
     pub fn holds(&mut self, pad: Pad) {

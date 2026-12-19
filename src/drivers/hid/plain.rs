@@ -2,7 +2,7 @@
 //! run, and the plainest of them, Google's Stadia and Amazon's Luna.
 
 use super::controller::{EVER, Heard, Said};
-use super::{Controller, Gone, Kind, bytes, dpad, place, press, stick, sticks, triggers};
+use super::{Controller, Gone, Half, Kind, bytes, dpad, place, press, stick, sticks, triggers};
 use crate::Axis;
 use crate::Button::*;
 use crate::devices::ids::*;
@@ -36,6 +36,14 @@ pub(super) trait Plain {
     fn is_there(&self) -> bool {
         true
     }
+
+    /// Which half of a pair it is, if it is one.
+    fn half(&self) -> Option<Half> {
+        None
+    }
+
+    /// Nobody wants it any more, and it is still there.
+    fn is_left(&mut self, _: &mut Controller) {}
 }
 
 /// Read one till it is gone, `first` being what it has said already.
@@ -44,12 +52,16 @@ pub(super) fn run(controller: &mut Controller, info: Info, first: Option<Vec<u8>
     if let Some(first) = first {
         plain.read(&first, Duration::ZERO, &mut said);
     }
-    controller.found(info);
+    controller.found_half(info, plain.half());
     if plain.is_there() {
         controller.says(&mut said);
     }
     loop {
-        match controller.attend(plain.patience(), |report, now| plain.read(report, now - start, &mut said))? {
+        let heard = controller.attend(plain.patience(), |report, now| plain.read(report, now - start, &mut said));
+        if heard.is_err() && !controller.wanted() {
+            plain.is_left(controller);
+        }
+        match heard? {
             Heard::Said(()) => {
                 controller.says(&mut said);
                 plain.heard(controller);
