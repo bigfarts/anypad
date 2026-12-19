@@ -1,4 +1,217 @@
-//! macOS's own part.
+//! macOS's own part: its HID devices, through IOKit.
 
 #[rustfmt::skip]
 mod mappings;
+
+use super::hid::{Device, Info, Reader};
+use super::ids::*;
+use objc2_core_foundation::{CFBoolean, CFNumber, CFRetained, CFRunLoop, CFRunLoopMode, CFRunLoopRunResult, CFString, kCFRunLoopDefaultMode};
+use objc2_io_kit::{
+    IOHIDDevice, IOHIDManager, IOHIDReportType, IOObjectRelease, IOObjectRetain, IORegistryEntryGetRegistryEntryID, IOReturn, io_service_t,
+    kIOReturnSuccess,
+};
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::io;
+use std::ptr::{NonNull, null_mut};
+use std::time::{Duration, Instant};
+
+/// How often the thread that finds devices looks whether it is wanted.
+const LOOKS: Duration = Duration::from_secs(1);
+
+/// Hand `reader` every HID device, the ones attached and then each that comes.
+pub(super) fn watch(reader: Reader) -> io::Result<()> {
+    std::thread::Builder::new().name("anypad devices".into()).spawn(move || {
+        let Some(run_loop) = CFRunLoop::current() else { return };
+        let manager = IOHIDManager::new(None, 0);
+        // SAFETY: `found` runs in this thread's run loop only, which is below, and `reader` outlives that.
+        unsafe {
+            manager.set_device_matching(None);
+            manager.register_device_matching_callback(Some(found), (&raw const reader).cast_mut().cast());
+            manager.schedule_with_run_loop(&run_loop, mode());
+        }
+        while reader.wanted() {
+            if CFRunLoop::run_in_mode(Some(mode()), LOOKS.as_secs_f64(), false) == CFRunLoopRunResult::Finished {
+                // (There is nothing to run, so it didn't wait.)
+                std::thread::sleep(LOOKS);
+            }
+        }
+        // SAFETY: as above; nothing runs `found` after this.
+        unsafe { manager.unschedule_from_run_loop(&run_loop, mode()) };
+    })?;
+    Ok(())
+}
+
+fn mode() -> &'static CFRunLoopMode {
+    // SAFETY: a constant of the framework's.
+    unsafe { kCFRunLoopDefaultMode }.expect("the framework has its constants")
+}
+
+/// The manager has a device: `context` is the [`Reader`].
+unsafe extern "C-unwind" fn found(context: *mut c_void, _result: IOReturn, _manager: *mut c_void, device: NonNull<IOHIDDevice>) {
+    // SAFETY: what `watch` gave it, and a device the manager holds through this call.
+    let (reader, device) = unsafe { (&*context.cast_const().cast::<Reader>(), device.as_ref()) };
+    let service = Service::of(device);
+    let mut key = 0;
+    // SAFETY: a service held, and a place for its id.
+    if unsafe { IORegistryEntryGetRegistryEntryID(service.0, &raw mut key) } == 0 {
+        reader.attach(info(device, key), move || Opened::new(service));
+    }
+}
+
+fn info(device: &IOHIDDevice, key: u64) -> Info {
+    let property = |name| device.property(&CFString::from_static_str(name));
+    let number = |name| property(name).and_then(|value| value.downcast::<CFNumber>().ok()?.as_i64()).unwrap_or(0) as u16;
+    let text = |name| property(name).and_then(|value| value.downcast::<CFString>().ok()).map(|text| text.to_string()).unwrap_or_default();
+    let id = (number("VendorID"), number("ProductID"));
+    let mut version = number("VersionNumber");
+    if (id, version) == ((VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRED_CONTROLLER), 0) {
+        // Steam's own gamepad says it is this one. The real one is no virtual device, so it is told apart here.
+        let made_up = property("HIDVirtualDevice").and_then(|value| value.downcast::<CFBoolean>().ok()).is_some_and(|made_up| made_up.as_bool());
+        version = u16::from(!made_up);
+    }
+    Info {
+        key,
+        id,
+        version,
+        // ("Bluetooth", and "Bluetooth Low Energy" with and without its spaces.)
+        bluetooth: text("Transport").starts_with("Bluetooth"),
+        usage: (number("PrimaryUsagePage"), number("PrimaryUsage")),
+        maker: text("Manufacturer"),
+        product: text("Product"),
+        serial: text("SerialNumber"),
+    }
+}
+
+/// A device's entry in the system's registry, held. It can go to another thread, as the device itself can't.
+struct Service(io_service_t);
+
+impl Service {
+    fn of(device: &IOHIDDevice) -> Service {
+        let service = device.service();
+        IOObjectRetain(service);
+        Service(service)
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        IOObjectRelease(self.0);
+    }
+}
+
+/// A device opened, on the thread that reads it.
+struct Opened {
+    device: CFRetained<IOHIDDevice>,
+    run_loop: CFRetained<CFRunLoop>,
+    inbox: Box<Inbox>,
+    /// Where IOKit puts each report before it hands it over.
+    buffer: Box<[Cell<u8>]>,
+}
+
+/// What IOKit has handed over, in this thread's run loop.
+#[derive(Default)]
+struct Inbox {
+    reports: RefCell<VecDeque<Vec<u8>>>,
+    gone: Cell<bool>,
+}
+
+impl Opened {
+    fn new(service: Service) -> io::Result<Opened> {
+        let run_loop = CFRunLoop::current().ok_or(io::ErrorKind::Unsupported)?;
+        let device = IOHIDDevice::new(None, service.0).ok_or(io::ErrorKind::NotFound)?;
+        check(device.open(0))?;
+        let size = device.property(&CFString::from_static_str("MaxInputReportSize")).and_then(|size| size.downcast::<CFNumber>().ok()?.as_i64());
+        let buffer = vec![Cell::new(0); usize::try_from(size.unwrap_or(0)).unwrap_or(0).max(64)].into_boxed_slice();
+        let opened = Opened { device, run_loop, inbox: Box::default(), buffer };
+        opened.listen(true);
+        Ok(opened)
+    }
+
+    /// Have IOKit fill the inbox, or stop it.
+    fn listen(&self, on: bool) {
+        let buffer = NonNull::from(&*self.buffer).cast::<u8>();
+        let inbox = if on { (&raw const *self.inbox).cast_mut().cast() } else { null_mut() };
+        // SAFETY: the buffer and the inbox have places of their own, and cells for what is written through a shared
+        // reference. Both outlive this, as `drop` stops it. The callbacks run in this thread's run loop only.
+        unsafe {
+            self.device.register_input_report_callback(buffer, self.buffer.len() as isize, if on { Some(reported) } else { None }, inbox);
+            self.device.register_removal_callback(if on { Some(removed) } else { None }, inbox);
+            if on {
+                self.device.schedule_with_run_loop(&self.run_loop, mode());
+            } else {
+                self.device.unschedule_from_run_loop(&self.run_loop, mode());
+            }
+        }
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.listen(false);
+        self.device.close(0);
+    }
+}
+
+/// A report came in: `context` is the [`Inbox`].
+unsafe extern "C-unwind" fn reported(
+    context: *mut c_void, result: IOReturn, _device: *mut c_void, _kind: IOHIDReportType, _number: u32, report: NonNull<u8>, length: isize,
+) {
+    if result == kIOReturnSuccess {
+        // SAFETY: what `Opened::listen` gave it, and as many bytes as IOKit says it put in the buffer.
+        let (inbox, report) = unsafe { (&*context.cast_const().cast::<Inbox>(), std::slice::from_raw_parts(report.as_ptr(), length.max(0) as usize)) };
+        inbox.reports.borrow_mut().push_back(report.to_vec());
+    }
+}
+
+/// The device is gone: `context` is the [`Inbox`].
+unsafe extern "C-unwind" fn removed(context: *mut c_void, _result: IOReturn, _device: *mut c_void) {
+    // SAFETY: what `Opened::listen` gave it.
+    unsafe { &*context.cast_const().cast::<Inbox>() }.gone.set(true);
+}
+
+impl Device for Opened {
+    fn read(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if let Some(report) = self.inbox.reports.borrow_mut().pop_front() {
+                return Ok(Some(report));
+            }
+            let ran = CFRunLoop::run_in_mode(Some(mode()), left.as_secs_f64(), true);
+            let empty = self.inbox.reports.borrow().is_empty();
+            if empty && (self.inbox.gone.get() || ran == CFRunLoopRunResult::Finished) {
+                return Err(io::ErrorKind::NotConnected.into());
+            }
+            if empty && left.is_zero() {
+                return Ok(None);
+            }
+        }
+    }
+
+    fn write(&mut self, report: &[u8]) -> io::Result<()> {
+        let Some((&number, rest)) = report.split_first() else { return Err(io::ErrorKind::InvalidInput.into()) };
+        // (A 0 is there for a device that doesn't number its reports, and isn't sent.)
+        let sent = if number == 0 { rest } else { report };
+        // SAFETY: as many bytes as it says, which IOKit only reads.
+        check(unsafe { self.device.set_report(IOHIDReportType::Output, number.into(), NonNull::from(sent).cast(), sent.len() as isize) })
+    }
+
+    fn feature(&mut self, number: u8, length: usize) -> io::Result<Vec<u8>> {
+        let mut report = vec![0; length];
+        let (first, rest) = report.split_first_mut().ok_or(io::ErrorKind::InvalidInput)?;
+        *first = number;
+        let skipped = usize::from(number == 0);
+        let place = if number == 0 { NonNull::from(rest).cast() } else { NonNull::from(&mut report[..]).cast() };
+        let mut got = (length - skipped) as isize;
+        // SAFETY: a place for as many bytes as it says, and for how many IOKit put there.
+        check(unsafe { self.device.report(IOHIDReportType::Feature, number.into(), place, NonNull::from(&mut got)) })?;
+        report.truncate(got.max(0) as usize + skipped);
+        Ok(report)
+    }
+}
+
+fn check(result: IOReturn) -> io::Result<()> {
+    if result == kIOReturnSuccess { Ok(()) } else { Err(io::Error::other(format!("IOKit's error {result:#010x}"))) }
+}

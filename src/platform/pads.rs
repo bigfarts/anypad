@@ -1,6 +1,5 @@
-//! What the browser's, iOS's and Android's modules share: each pad's state as last seen, and the events of what
-//! changed since. The first two read a snapshot of each pad every poll; Android builds one from the events its
-//! activity hands over. Either way the module says what a pad holds now ([`Pads::update`]) and this says what that changed.
+//! What every system's module shares: each pad's state as last seen, and the events of what changed since. However a
+//! module reads its pads, it says what one holds now ([`Pads::update`]), and this says what that changed.
 
 use crate::{Axis, Button, Event, EventKind, Id};
 use std::collections::HashMap;

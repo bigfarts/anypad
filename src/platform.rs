@@ -14,16 +14,14 @@ pub(crate) trait Backend: Sized {
 mod desktop;
 #[cfg(web)]
 mod web;
-// (On the desktop these are for their tests: Android's map of keys and axes, iOS's framework, which is macOS's too,
-// and what they share.)
+mod pads;
+// (On the desktop these are for their tests: Android's map of keys and axes, and iOS's framework, which is macOS's
+// too.)
 #[cfg(any(android, test))]
 #[cfg_attr(not(android), allow(dead_code))]
 mod android;
 #[cfg(any(ios, all(test, target_os = "macos")))]
 mod ios;
-#[cfg(any(web, phone, test))]
-#[cfg_attr(desktop, allow(dead_code))]
-mod pads;
 
 #[cfg(android)]
 pub(crate) use android::Gamepads;

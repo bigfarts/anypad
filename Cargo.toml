@@ -30,6 +30,11 @@ objc2-game-controller = { version = "0.3", default-features = false, features = 
     "GCPhysicalInputProfile",
 ] }
 
+# macOS's HID devices.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
+objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "hid", "libc"] }
+
 # Android: the native methods the activity's Kotlin hands a gamepad's events to (android/), and the system's list of
 # input devices.
 [target.'cfg(target_os = "android")'.dependencies]
