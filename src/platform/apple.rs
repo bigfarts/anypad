@@ -352,8 +352,8 @@ fn mapping(id: Guid, model: Model, category: Option<&str>, axes: &[String], butt
             "Left Thumbstick Y Axis" | "Direction Pad Y Axis" => (Move(Axis::LeftY, Whole), Input::Flipped(number, Whole)),
             "Right Thumbstick X Axis" => (Move(Axis::RightX, Whole), Input::Axis(number, Whole)),
             "Right Thumbstick Y Axis" => (Move(Axis::RightY, Whole), Input::Flipped(number, Whole)),
-            "Left Trigger" => (Move(Axis::TriggerLeft, Upper), Input::Axis(number, Upper)),
-            "Right Trigger" => (Move(Axis::TriggerRight, Upper), Input::Axis(number, Upper)),
+            "Left Trigger" => (Move(Axis::LeftTrigger, Upper), Input::Axis(number, Upper)),
+            "Right Trigger" => (Move(Axis::RightTrigger, Upper), Input::Axis(number, Upper)),
             _ => continue,
         };
         // (The last of two goes.)
@@ -390,11 +390,11 @@ fn mapping(id: Guid, model: Model, category: Option<&str>, axes: &[String], butt
             "Touchpad Button" => Touchpad,
             "Button Center" => South,
             "Left Trigger" => {
-                first(&mut binds, Move(Axis::TriggerLeft, Upper), number);
+                first(&mut binds, Move(Axis::LeftTrigger, Upper), number);
                 continue;
             }
             "Right Trigger" => {
-                first(&mut binds, Move(Axis::TriggerRight, Upper), number);
+                first(&mut binds, Move(Axis::RightTrigger, Upper), number);
                 continue;
             }
             _ => continue,

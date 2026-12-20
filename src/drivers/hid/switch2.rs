@@ -355,14 +355,14 @@ fn held(report: &[u8], model: Model, made: &Made) -> Option<Pad> {
             // (Its rail's buttons can't be reached with it on the grip, whose button is the first of them then.)
             press(&mut pad, third, &[(0x10, LeftPaddle2), (0x40, LeftShoulder)]);
             pad.set(LeftPaddle1, third & 0x20 != 0 || fourth & 0x02 != 0);
-            pad.set_axis(Axis::TriggerLeft, f32::from(third >> 7));
+            pad.set_axis(Axis::LeftTrigger, f32::from(third >> 7));
         }
         Model::JoyCon(Half::Right) => {
             stick(right, [right_x, right_y], &made.left);
             press(&mut pad, first, &[(0x01, West), (0x02, North), (0x04, South), (0x08, East), (0x20, RightPaddle2), (0x40, RightShoulder)]);
             press(&mut pad, second, &[(0x02, Start), (0x04, RightStick), (0x10, Guide), (0x40, Misc2)]);
             pad.set(RightPaddle1, first & 0x10 != 0 || fourth & 0x01 != 0);
-            pad.set_axis(Axis::TriggerRight, f32::from(first >> 7));
+            pad.set_axis(Axis::RightTrigger, f32::from(first >> 7));
         }
         Model::Pro => {
             stick(left, [left_x, left_y], &made.left);

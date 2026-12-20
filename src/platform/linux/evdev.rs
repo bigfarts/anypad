@@ -516,8 +516,8 @@ impl Joystick {
             (Axis::LeftY, Span::Whole, left[1]),
             (Axis::RightX, Span::Whole, right[0]),
             (Axis::RightY, Span::Whole, right[1]),
-            (Axis::TriggerLeft, Span::Upper, triggers[0]),
-            (Axis::TriggerRight, Span::Upper, triggers[1]),
+            (Axis::LeftTrigger, Span::Upper, triggers[0]),
+            (Axis::RightTrigger, Span::Upper, triggers[1]),
         ];
         let presses = presses.into_iter().map(|(button, input)| (Output::Press(button), input));
         let moves = moves.into_iter().map(|(axis, span, input)| (Output::Move(axis, span), input));

@@ -9,7 +9,7 @@ use super::controller::{EVER, Heard};
 use super::plain::wide_triggers;
 use super::xbox_one::Motors;
 use super::{Controller, Gone, Listed, Kind, bytes, place, press, stick, sticks, trigger_buttons};
-use crate::Axis::{RightX, RightY, TriggerLeft, TriggerRight};
+use crate::Axis::{LeftTrigger, RightTrigger, RightX, RightY};
 use crate::Button::{self, *};
 use crate::devices::{PadType, UsbId, lists};
 use crate::devices::ids::*;
@@ -435,10 +435,10 @@ impl Gip<'_, '_> {
                 let [roll, pitch, yaw] = [[a, b], [c, d], [e, f]].map(|at| place(i16::from_le_bytes(at).into()));
                 sticks(pad, [roll, pitch, yaw, 0.0]);
                 let far = |at| f32::from(u16::from_le_bytes(at)) / 65535.0;
-                pad.set_axis(TriggerLeft, far(throttle));
+                pad.set_axis(LeftTrigger, far(throttle));
                 if self.id == HOTAS_ONE {
                     pad.set(Misc1, more & 1 != 0);
-                    pad.set_axis(TriggerRight, bytes(report, 19).map_or(0.0, far));
+                    pad.set_axis(RightTrigger, bytes(report, 19).map_or(0.0, far));
                 }
             }
             Model::Guitar => {

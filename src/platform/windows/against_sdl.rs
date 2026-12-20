@@ -350,7 +350,7 @@ fn a_controller_comes_and_goes() {
         hear(&told, News::Holds(pad));
         made_up("holds 2 1 400 0 255 0 0 0 0");
         pad.set(Button::Guide, true);
-        pad.set_axis(Axis::TriggerRight, 1.0);
+        pad.set_axis(Axis::RightTrigger, 1.0);
         hear(&told, News::Holds(pad));
         made_up("away 2");
         hear(&told, News::Gone);

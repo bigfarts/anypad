@@ -251,7 +251,7 @@ mod tests {
         (held.buttons[0], held.buttons[6], held.buttons[12], held.axes[0]) = ((true, 1.0), (true, 1.0), (true, 1.0), -1.0);
         let pad = Reading::new(&told, None, &About::of(&told, None), &Own::default(), &held).0.read(&held);
         assert!(pad.held(Button::South) && pad.held(Button::DPadUp) && !pad.held(Button::Back));
-        assert_eq!((pad.axis(Axis::LeftX), pad.axis(Axis::TriggerLeft)), (-1.0, 1.0));
+        assert_eq!((pad.axis(Axis::LeftX), pad.axis(Axis::LeftTrigger)), (-1.0, 1.0));
     }
 
     #[test]

@@ -80,7 +80,7 @@ BUTTONS = {
 }
 AXES = {
     "leftx": "LeftX", "lefty": "LeftY", "rightx": "RightX", "righty": "RightY",
-    "lefttrigger": "TriggerLeft", "righttrigger": "TriggerRight",
+    "lefttrigger": "LeftTrigger", "righttrigger": "RightTrigger",
 }
 SPANS = {"": "Whole", "+": "Upper", "-": "Lower"}
 HATS = {"1": "UP", "2": "RIGHT", "4": "DOWN", "8": "LEFT"}

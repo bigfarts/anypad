@@ -53,7 +53,7 @@ impl Renumbered {
         for (output, input) in &self.numbers {
             let (held, at) = match *output {
                 Output::Press(button) => (pad.held(button), if pad.held(button) { HIGH } else { LOW }),
-                Output::Move(axis @ (Axis::TriggerLeft | Axis::TriggerRight), _) => {
+                Output::Move(axis @ (Axis::LeftTrigger | Axis::RightTrigger), _) => {
                     (pad.axis(axis) > 0.5, LOW + (pad.axis(axis) * (HIGH - LOW) as f32).round() as i32)
                 }
                 Output::Move(axis, _) => (false, (pad.axis(axis) * HIGH as f32).round() as i32),
@@ -110,8 +110,8 @@ pub(super) fn numbers(info: &Info) -> Vec<(Output, Input)> {
         // (An N64's has a trigger that is a button, and a button that is an axis.)
         (VENDOR_NINTENDO, _) if says == 12 => {
             let odd = [
-                (axis(Axis::TriggerRight), Input::Button(7)),
-                (axis(Axis::TriggerLeft), Input::Axis(4, Span::Whole)),
+                (axis(Axis::RightTrigger), Input::Button(7)),
+                (axis(Axis::LeftTrigger), Input::Axis(4, Span::Whole)),
                 (Output::Press(West), Input::Axis(5, Span::Whole)),
             ];
             let first = buttons(0, &[South, East, North, Back, Misc2, Guide, Start]);
@@ -221,10 +221,10 @@ mod tests {
         let moved = mine.pad(&holding(&[East, DPadDown, Touchpad, LeftShoulder]));
         assert!([South, DPadUp, Misc1].into_iter().all(|button| moved.held(button)) && !moved.held(East) && !moved.held(DPadDown));
         // (A trigger that isn't pressed is at an axis's low end.)
-        assert_eq!([Axis::TriggerLeft, Axis::LeftX].map(|axis| moved.axis(axis)), [1.0, -1.0]);
+        assert_eq!([Axis::LeftTrigger, Axis::LeftX].map(|axis| moved.axis(axis)), [1.0, -1.0]);
         let mut pad = Pad::default();
         pad.set_axis(Axis::LeftX, 0.5);
-        pad.set_axis(Axis::TriggerLeft, 1.0);
+        pad.set_axis(Axis::LeftTrigger, 1.0);
         let moved = mine.pad(&pad);
         assert!((moved.axis(Axis::RightX) + 0.5).abs() < 0.001 && moved.axis(Axis::LeftX) == 1.0);
         let info = mine.info(Info { name: "A Pad".into(), pad_type: PadType::Ps5, rumble: true, ..Info::default() });

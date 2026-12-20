@@ -201,7 +201,7 @@ mod tests {
         let mut report = [0; 49];
         (report[0], report[3], report[18]) = (1, 0x40, 255);
         let pad = bench.says(&report).unwrap();
-        assert_eq!((buttons(&pad), pad.axis(Axis::TriggerLeft)), (vec![South], 1.0));
+        assert_eq!((buttons(&pad), pad.axis(Axis::LeftTrigger)), (vec![South], 1.0));
     }
 
     /// Another maker's is only one if it says so.

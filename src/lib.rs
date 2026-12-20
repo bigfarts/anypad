@@ -161,7 +161,7 @@ pub enum EventKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Id(u32);
 
-/// A button, by where it is. (The triggers are axes: [`Axis::TriggerLeft`] and [`Axis::TriggerRight`].)
+/// A button, by where it is. (The triggers are axes: [`Axis::LeftTrigger`] and [`Axis::RightTrigger`].)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Button {
     South, // A on Xbox, X on PS
@@ -198,8 +198,8 @@ pub enum Axis {
     LeftY,
     RightX,
     RightY,
-    TriggerLeft,
-    TriggerRight,
+    LeftTrigger,
+    RightTrigger,
 }
 
 #[cfg(all(test, desktop))]

@@ -42,7 +42,7 @@ impl Numbered {
         let binds = mapping.binds.to_vec();
         let mut places: Vec<_> = (0..axes).map(|axis| Place { at: rests.get(axis).copied().unwrap_or_default(), rest: rests.get(axis).copied(), ..Place::default() }).collect();
         for (output, input) in &binds {
-            if let (Output::Move(Axis::TriggerLeft | Axis::TriggerRight, _), Some((axis, (from, _)))) = (output, axis_range(*input))
+            if let (Output::Move(Axis::LeftTrigger | Axis::RightTrigger, _), Some((axis, (from, _)))) = (output, axis_range(*input))
                 && let Some(place) = places.get_mut(axis)
             {
                 (place.at, place.end) = (from, Some(from));
@@ -204,7 +204,7 @@ fn span(span: Span) -> (i32, i32) {
 /// The same of a gamepad's axis.
 fn range(axis: Axis, part: Span) -> (i32, i32) {
     match axis {
-        Axis::TriggerLeft | Axis::TriggerRight => span(Span::Upper),
+        Axis::LeftTrigger | Axis::RightTrigger => span(Span::Upper),
         _ => span(part),
     }
 }
@@ -245,13 +245,13 @@ mod tests {
         pad.axis(0, -HIGH);
         assert_eq!(pad.pad().axis(Axis::LeftX), -1.0);
         pad.axis(3, 20000);
-        assert!((pad.pad().axis(Axis::TriggerRight) - 0.805).abs() < 0.001);
+        assert!((pad.pad().axis(Axis::RightTrigger) - 0.805).abs() < 0.001);
         // (It says it is at an end at first.)
         pad.axis(1, LOW);
         pad.axis(1, 100);
         pad.axis(2, LOW);
         pad.axis(2, HIGH);
-        assert_eq!(pad.pad().axis(Axis::TriggerLeft), 1.0);
+        assert_eq!(pad.pad().axis(Axis::LeftTrigger), 1.0);
     }
 
     #[test]
@@ -264,7 +264,7 @@ mod tests {
         pad.axis(0, 5000);
         assert!(!pad.pad().held(Button::DPadRight), "less than half the way");
         pad.axis(1, LOW);
-        assert_eq!(pad.pad().axis(Axis::TriggerRight), 1.0);
+        assert_eq!(pad.pad().axis(Axis::RightTrigger), 1.0);
     }
 
     /// A stick's two halves may be two axes. One that leaves where it rested lets go of the stick, whatever the other does.
@@ -294,6 +294,6 @@ mod tests {
         pad.button(3, true);
         pad.button(1, true);
         pad.button(40, true);
-        assert!(pad.pad().held(Button::South) && pad.pad().axis(Axis::TriggerLeft) == 1.0 && pad.pad().axis(Axis::LeftY) == 0.0);
+        assert!(pad.pad().held(Button::South) && pad.pad().axis(Axis::LeftTrigger) == 1.0 && pad.pad().axis(Axis::LeftY) == 0.0);
     }
 }

@@ -36,7 +36,7 @@ pub(crate) const BUTTONS: [Button; 26] = [
 ];
 
 /// Every axis, in [`Axis`]'s own order.
-pub(crate) const AXES: [Axis; 6] = [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis::RightY, Axis::TriggerLeft, Axis::TriggerRight];
+pub(crate) const AXES: [Axis; 6] = [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis::RightY, Axis::LeftTrigger, Axis::RightTrigger];
 
 /// How much an axis must move before it counts as motion: a resting stick jitters in the last digits (the browser
 /// backend's threshold). Coming to rest, or to an end, always counts.
@@ -71,7 +71,7 @@ impl Pad {
 
     /// An axis's value, held to its range.
     pub fn set_axis(&mut self, axis: Axis, value: f32) {
-        let low = if matches!(axis, Axis::TriggerLeft | Axis::TriggerRight) { 0.0 } else { -1.0 };
+        let low = if matches!(axis, Axis::LeftTrigger | Axis::RightTrigger) { 0.0 } else { -1.0 };
         self.axes[axis as usize] = value.clamp(low, 1.0);
     }
 
@@ -363,8 +363,8 @@ mod tests {
     #[test]
     fn axes_are_held_to_their_ranges() {
         let mut pad = Pad::default();
-        pad.set_axis(Axis::TriggerLeft, -0.5);
+        pad.set_axis(Axis::LeftTrigger, -0.5);
         pad.set_axis(Axis::RightY, 2.0);
-        assert_eq!((pad.axis(Axis::TriggerLeft), pad.axis(Axis::RightY)), (0.0, 1.0));
+        assert_eq!((pad.axis(Axis::LeftTrigger), pad.axis(Axis::RightY)), (0.0, 1.0));
     }
 }

@@ -785,7 +785,7 @@ mod tests {
         // Up and right with the cross, L1, the PS button and the touchpad, half of L2, R2 as a button only.
         let pad = bench.says(&report(1, 64, 1, 4, &[(0, 0), (1, 255), (4, 0x21), (5, 0x09), (6, 0x03), (7, 51)])).unwrap();
         assert_eq!(buttons(&pad), [South, Guide, LeftShoulder, DPadUp, DPadRight, Touchpad]);
-        let axes = [Axis::LeftX, Axis::LeftY, Axis::TriggerLeft, Axis::TriggerRight].map(|a| pad.axis(a));
+        let axes = [Axis::LeftX, Axis::LeftY, Axis::LeftTrigger, Axis::RightTrigger].map(|a| pad.axis(a));
         assert_eq!(axes, [-1.0, 1.0, 0.2, 1.0]);
     }
 
@@ -795,7 +795,7 @@ mod tests {
         for (bluetooth, said) in [(false, report(1, 64, 1, 7, &set)), (true, sent(report(0x31, 78, 2, 7, &set)))] {
             let pad = bench(DS5, bluetooth, &[], std::slice::from_ref(&said)).says(&said).unwrap();
             assert_eq!(buttons(&pad), [South, Back, Misc1]);
-            assert_eq!(pad.axis(Axis::TriggerRight), 1.0);
+            assert_eq!(pad.axis(Axis::RightTrigger), 1.0);
         }
     }
 

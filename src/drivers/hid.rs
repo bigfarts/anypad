@@ -225,7 +225,7 @@ fn place(from_middle: i32) -> f32 {
 }
 
 const STICKS: [Axis; 4] = [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis::RightY];
-const TRIGGERS: [Axis; 2] = [Axis::TriggerLeft, Axis::TriggerRight];
+const TRIGGERS: [Axis; 2] = [Axis::LeftTrigger, Axis::RightTrigger];
 
 fn sticks(pad: &mut Pad, places: [f32; 4]) {
     STICKS.into_iter().zip(places).for_each(|(axis, place)| pad.set_axis(axis, place));

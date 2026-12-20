@@ -230,7 +230,7 @@ const FIFTEEN: [Option<Button>; 15] = [
 impl Described {
     /// Nothing if these aren't a gamepad's as these controllers have them.
     fn new(fields: Vec<Field>, elite: bool, share: bool) -> Option<Described> {
-        use Axis::{LeftX, LeftY, RightX, RightY, TriggerLeft, TriggerRight};
+        use Axis::{LeftTrigger, LeftX, LeftY, RightTrigger, RightX, RightY};
         let first = fields.iter().position(|field| field.usage == (USAGEPAGE_BUTTON, 1))?;
         let follows = |(at, field): &(usize, &Field)| field.usage == (USAGEPAGE_BUTTON, *at as u16 + 1) && field.at == fields[first].at + at;
         let buttons: &[_] = match fields[first..].iter().enumerate().take_while(follows).count() {
@@ -249,8 +249,8 @@ impl Described {
                 // (The right stick is either of these pairs, and the triggers are the other one or a car's pedals.)
                 ((USAGEPAGE_GENERIC_DESKTOP, USAGE_GENERIC_Z), 16) | ((USAGEPAGE_GENERIC_DESKTOP, USAGE_GENERIC_RX), _) => Says::Stick(RightX),
                 ((USAGEPAGE_GENERIC_DESKTOP, USAGE_GENERIC_RZ), 16) | ((USAGEPAGE_GENERIC_DESKTOP, USAGE_GENERIC_RY), _) => Says::Stick(RightY),
-                ((USAGEPAGE_GENERIC_DESKTOP, USAGE_GENERIC_Z), 10) | ((USAGEPAGE_SIMULATION, USAGE_SIMULATION_BRAKE), _) => Says::Trigger(TriggerLeft),
-                ((USAGEPAGE_GENERIC_DESKTOP, USAGE_GENERIC_RZ), 10) | ((USAGEPAGE_SIMULATION, USAGE_SIMULATION_ACCELERATOR), _) => Says::Trigger(TriggerRight),
+                ((USAGEPAGE_GENERIC_DESKTOP, USAGE_GENERIC_Z), 10) | ((USAGEPAGE_SIMULATION, USAGE_SIMULATION_BRAKE), _) => Says::Trigger(LeftTrigger),
+                ((USAGEPAGE_GENERIC_DESKTOP, USAGE_GENERIC_RZ), 10) | ((USAGEPAGE_SIMULATION, USAGE_SIMULATION_ACCELERATOR), _) => Says::Trigger(RightTrigger),
                 ((USAGEPAGE_GENERIC_DESKTOP, USAGE_GENERIC_HAT), _) => Says::Around,
                 ((USAGEPAGE_BUTTON, number @ 1..), _) => Says::Button((*buttons.get(usize::from(number) - 1)?)?),
                 ((USAGEPAGE_CONSUMER, USAGE_CONSUMER_AC_BACK), _) => Says::Apart(Back),

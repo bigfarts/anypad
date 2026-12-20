@@ -328,8 +328,8 @@ fn automatic(id: UsbId, buttons: u16, axes: u16, version: i32) -> Option<Vec<(Ou
         Move(Axis::LeftY, Span::Whole),
         Move(Axis::RightX, Span::Whole),
         Move(Axis::RightY, Span::Whole),
-        Move(Axis::TriggerLeft, Span::Upper),
-        Move(Axis::TriggerRight, Span::Upper),
+        Move(Axis::LeftTrigger, Span::Upper),
+        Move(Axis::RightTrigger, Span::Upper),
     ];
     let presses = presses.into_iter().filter(|(.., has)| *has).map(|(button, number, _)| (Press(button), Input::Button(number)));
     let moves = (0..6).zip(moves).filter(|(axis, _)| axes >> axis & 1 != 0).map(|(axis, output)| (output, whole(axis)));
@@ -364,7 +364,7 @@ mod tests {
         reading.key(number(97, 0).unwrap(), true);
         let pad = reading.pad();
         assert!(pad.held(Button::East) && pad.held(Button::DPadUp) && !pad.held(Button::DPadDown));
-        assert_eq!((pad.axis(Axis::LeftX), pad.axis(Axis::TriggerLeft), pad.axis(Axis::TriggerRight)), (-1.0, 1.0, 0.0));
+        assert_eq!((pad.axis(Axis::LeftX), pad.axis(Axis::LeftTrigger), pad.axis(Axis::RightTrigger)), (-1.0, 1.0, 0.0));
     }
 
     /// One with only one of the two sensors has that one. One motor shakes for both.

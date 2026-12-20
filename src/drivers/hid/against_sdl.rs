@@ -477,7 +477,7 @@ fn gip() -> Vec<Case> {
         rock_candy,
         says("Xbox One arcade stick", (VENDOR_HORI, 0xfff0), [1, 0], "Windows.Xbox.Input.ArcadeStick", &[], report::<30>).knows(NO_SHARE),
         silent("Razer's Atrox", (VENDOR_RAZER, PRODUCT_RAZER_ATROX), report::<14>),
-        says("Xbox One flight stick", (VENDOR_HORI, 0xfff0), [1, 0], "Microsoft.Xbox.Input.FlightStick", &[], report::<20>).knows(NO_SHARE).without(&[Axis::RightY, Axis::TriggerRight]),
+        says("Xbox One flight stick", (VENDOR_HORI, 0xfff0), [1, 0], "Microsoft.Xbox.Input.FlightStick", &[], report::<20>).knows(NO_SHARE).without(&[Axis::RightY, Axis::RightTrigger]),
         silent("Thrustmaster's HOTAS One", (VENDOR_THRUSTMASTER, PRODUCT_THRUSTMASTER_T_FLIGHT_HOTAS_ONE), report::<22>),
         says("PDP's guitar, Xbox One", (VENDOR_PDP, 0x0170), [1, 0], "PDP.Xbox.Guitar.Jaguar", &[], guitars).knows(NO_SHARE),
         says("Mad Catz's drums, Xbox One", (VENDOR_MADCATZ, 0x4262), [1, 0], "MadCatz.Xbox.Drums.Glam", &[], report::<6>).knows(NO_SHARE).without(&AXES),
@@ -904,7 +904,7 @@ impl Moved {
         self.moved.each_mut().map(|moved| {
             let (mut pad, which) = (*pad, which.next().unwrap());
             for axis in AXES {
-                let (low, middle) = if matches!(axis, Axis::TriggerLeft | Axis::TriggerRight) { (0.0, 0.5) } else { (-1.0, 0.0) };
+                let (low, middle) = if matches!(axis, Axis::LeftTrigger | Axis::RightTrigger) { (0.0, 0.5) } else { (-1.0, 0.0) };
                 let at = match (which, pad.axis(axis)) {
                     (1, at) => at - little,
                     (2, at) => at + little,

@@ -57,7 +57,7 @@ impl Half {
                     (LeftShoulder, LeftPaddle1),
                 ],
                 [pad.axis(Axis::LeftY), -pad.axis(Axis::LeftX)],
-                (Axis::TriggerLeft, LeftPaddle2),
+                (Axis::LeftTrigger, LeftPaddle2),
             ),
             Half::Right => (
                 [
@@ -73,7 +73,7 @@ impl Half {
                     (RightShoulder, RightPaddle1),
                 ],
                 [-pad.axis(Axis::RightY), pad.axis(Axis::RightX)],
-                (Axis::TriggerRight, RightPaddle2),
+                (Axis::RightTrigger, RightPaddle2),
             ),
         };
         let mut turned = Pad::default();
@@ -214,24 +214,24 @@ impl Model {
                 own(&[LeftShoulder, RightShoulder, Misc1], &[], &[]);
             }
             Model::JoyCon(Half::Left) => {
-                own(&[Back, LeftStick, LeftShoulder, Misc1, LeftPaddle1, LeftPaddle2], &[], &[&[Axis::LeftX, Axis::LeftY, Axis::TriggerLeft]]);
+                own(&[Back, LeftStick, LeftShoulder, Misc1, LeftPaddle1, LeftPaddle2], &[], &[&[Axis::LeftX, Axis::LeftY, Axis::LeftTrigger]]);
             }
             Model::JoyCon(Half::Right) => {
-                own(&[South, East, West, North, Start, Guide], &[], &[&[Axis::RightX, Axis::RightY, Axis::TriggerRight]]);
+                own(&[South, East, West, North, Start, Guide], &[], &[&[Axis::RightX, Axis::RightY, Axis::RightTrigger]]);
                 own(&[RightStick, RightShoulder, RightPaddle1, RightPaddle2], &[], &[]);
             }
             Model::Famicom(Half::Left) | Model::Nes => own(&[Back, Start, LeftShoulder, RightShoulder], &A_AND_B, &[]),
             Model::Famicom(Half::Right) => own(&[LeftShoulder, RightShoulder], &A_AND_B, &[]),
             Model::Snes => own(&[South, East, West, North, Back, Start, LeftShoulder, RightShoulder], &[], &[&TRIGGERS]),
             Model::N64 => {
-                own(&[North, Start, Guide, LeftShoulder, RightShoulder, Misc1], &A_AND_B, &[&[Axis::LeftX, Axis::LeftY, Axis::TriggerLeft]]);
+                own(&[North, Start, Guide, LeftShoulder, RightShoulder, Misc1], &A_AND_B, &[&[Axis::LeftX, Axis::LeftY, Axis::LeftTrigger]]);
                 // (The yellow buttons: three are these, and the fourth is a Pro Controller's trigger.)
                 own(&[], &[(West, Back), (Back, Misc2)], &[]);
-                pad.set(West, all.axis(Axis::TriggerRight) > 0.0);
-                pad.set_axis(Axis::TriggerRight, f32::from(all.held(LeftStick)));
+                pad.set(West, all.axis(Axis::RightTrigger) > 0.0);
+                pad.set_axis(Axis::RightTrigger, f32::from(all.held(LeftStick)));
             }
             Model::Genesis => {
-                own(&[Start, Guide, LeftShoulder, RightShoulder, Misc1], &A_AND_B, &[&[Axis::TriggerRight]]);
+                own(&[Start, Guide, LeftShoulder, RightShoulder, Misc1], &A_AND_B, &[&[Axis::RightTrigger]]);
                 own(&[], &[(North, West), (West, North)], &[]);
             }
             Model::GameCube => {
@@ -849,7 +849,7 @@ impl Switch {
         }
         let mut pad = common(first, second, around, [0x01, 0x02, 0x04, 0x08]);
         if second & 0x80 != 0 {
-            pad.set_axis(Axis::TriggerRight, 1.0);
+            pad.set_axis(Axis::RightTrigger, 1.0);
         }
         for ((axis, range), place) in STICKS.into_iter().zip(&mut self.plain).zip(places.as_chunks().0) {
             pad.set_axis(axis, range.at(u16::from_le_bytes(*place)));
@@ -896,8 +896,8 @@ impl Half {
             _ => 0.0,
         };
         let (x, y, trigger, way) = match self {
-            Half::Left => (Axis::LeftX, Axis::LeftY, Axis::TriggerLeft, 1.0),
-            Half::Right => (Axis::RightX, Axis::RightY, Axis::TriggerRight, -1.0),
+            Half::Left => (Axis::LeftX, Axis::LeftY, Axis::LeftTrigger, 1.0),
+            Half::Right => (Axis::RightX, Axis::RightY, Axis::RightTrigger, -1.0),
         };
         pad.set_axis(x, way * along);
         pad.set_axis(y, way * across);
@@ -973,7 +973,7 @@ pub(super) mod tests {
         // A and ZR, Minus, up and ZL, the left stick half right and the right one all the way up.
         let pad = bench.says(&whole([0x88, 0x01, 0x82], [2350, 2000, 2000, 3000])).unwrap();
         assert_eq!(buttons(&pad), [Button::East, Button::Back, Button::DPadUp]);
-        let axes = [Axis::LeftX, Axis::LeftY, Axis::RightY, Axis::TriggerLeft, Axis::TriggerRight].map(|axis| pad.axis(axis));
+        let axes = [Axis::LeftX, Axis::LeftY, Axis::RightY, Axis::LeftTrigger, Axis::RightTrigger].map(|axis| pad.axis(axis));
         assert_eq!(axes, [0.5, 0.0, -1.0, 1.0, 1.0]);
     }
 

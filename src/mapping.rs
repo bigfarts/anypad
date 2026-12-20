@@ -168,8 +168,8 @@ impl Output {
             "lefty" => return axis(Axis::LeftY),
             "rightx" => return axis(Axis::RightX),
             "righty" => return axis(Axis::RightY),
-            "lefttrigger" => return Some(Output::Move(Axis::TriggerLeft, Span::Upper)),
-            "righttrigger" => return Some(Output::Move(Axis::TriggerRight, Span::Upper)),
+            "lefttrigger" => return Some(Output::Move(Axis::LeftTrigger, Span::Upper)),
+            "righttrigger" => return Some(Output::Move(Axis::RightTrigger, Span::Upper)),
             "a" => Button::South,
             "b" => Button::East,
             "x" => Button::West,
@@ -246,7 +246,7 @@ mod tests {
             (Output::Press(Button::South), Input::Button(1)),
             (Output::Move(Axis::LeftX, Span::Lower), Input::Hat(0, LEFT)),
             (Output::Move(Axis::RightY, Span::Whole), Input::Flipped(3, Span::Lower)),
-            (Output::Move(Axis::TriggerLeft, Span::Upper), Input::Axis(4, Span::Whole)),
+            (Output::Move(Axis::LeftTrigger, Span::Upper), Input::Axis(4, Span::Whole)),
         ];
         assert_eq!(*mapping.binds, binds);
         assert_eq!(Mapping::parse("xinput,A Pad,a:b0,"), None);

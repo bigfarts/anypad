@@ -80,7 +80,7 @@ pub(super) fn resting(at: u8, rest: u8) -> f32 {
 
 /// Triggers that say where they are in two bytes, up to `most`.
 pub(super) fn wide_triggers(pad: &mut Pad, places: [[u8; 2]; 2], most: u16) {
-    for (axis, place) in [Axis::TriggerLeft, Axis::TriggerRight].into_iter().zip(places) {
+    for (axis, place) in [Axis::LeftTrigger, Axis::RightTrigger].into_iter().zip(places) {
         pad.set_axis(axis, f32::from(u16::from_le_bytes(place)) / f32::from(most));
     }
 }
@@ -204,7 +204,7 @@ mod tests {
     fn a_resting_stick_is_at_rest() {
         let mut said = Said::default();
         Stadia.read(&[3, 8, 0, 0, 0x80, 1, 0xff, 0x80, 0, 255], Duration::ZERO, &mut said).unwrap();
-        let axes = [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis::TriggerLeft, Axis::TriggerRight].map(|axis| said.pad.axis(axis));
+        let axes = [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis::LeftTrigger, Axis::RightTrigger].map(|axis| said.pad.axis(axis));
         assert_eq!(axes, [0.0, -1.0, 1.0, 0.0, 1.0]);
     }
 }
