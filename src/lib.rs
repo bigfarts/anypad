@@ -63,22 +63,27 @@ pub struct Gamepads(platform::Gamepads);
 impl Gamepads {
     /// Start reading gamepads.
     pub fn new() -> Result<Gamepads, Error> {
-        Gamepads::with_mappings("")
+        platform::open("").map(Gamepads)
     }
 
     /// The same, with mappings of the game's own, a line for each as SDL and its tools have them, such as the whole of
     /// [a list that many games share](https://github.com/mdqinc/SDL_GameControllerDB). Those for other systems are left.
     ///
-    /// They go before the ones known here, and those that Steam or a player gives in the environment before them.
+    /// They go before the ones known here, and those that Steam or a player gives in the environment before them. What
+    /// can't be read of them is handed back, and the rest is taken all the same.
     ///
     /// ```no_run
     /// # fn main() -> Result<(), anypad::Error> {
-    /// let gamepads = anypad::Gamepads::with_mappings(&std::fs::read_to_string("gamecontrollerdb.txt").unwrap_or_default())?;
+    /// let list = std::fs::read_to_string("gamecontrollerdb.txt").unwrap_or_default();
+    /// let (gamepads, errors) = anypad::Gamepads::with_mappings(&list)?;
+    /// for error in errors {
+    ///     eprintln!("gamecontrollerdb.txt: {error}");
+    /// }
     /// # Ok(())
     /// # }
     /// ```
-    pub fn with_mappings(mappings: &str) -> Result<Gamepads, Error> {
-        platform::open(mappings).map(Gamepads)
+    pub fn with_mappings(mappings: &str) -> Result<(Gamepads, Vec<MappingError>), Error> {
+        Ok((Gamepads(platform::open(mappings)?), mapping::own::unread(mappings)))
     }
 
     /// What happened since the last poll, in order. Every pad says [`EventKind::Connected`] before anything else,
@@ -130,6 +135,18 @@ pub enum Error {
     /// A browser has gamepads only for a page, and not for a worker.
     #[error("there is no window here to read gamepads through")]
     NoWindow,
+}
+
+/// What can't be read of the mappings a game has ([`Gamepads::with_mappings`]). Lines are numbered from 1.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum MappingError {
+    /// The whole line is left out.
+    #[error("line {line} doesn't start with a controller's id and a name")]
+    Line { line: usize },
+    /// One thing a line says. The rest of it is taken.
+    #[error("line {line} has {field:?}, which isn't known")]
+    Field { line: usize, field: String },
 }
 
 /// Something that happened on a gamepad.

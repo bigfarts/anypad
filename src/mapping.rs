@@ -91,8 +91,13 @@ impl Mapping {
         self
     }
 
-    /// Read a line of text. What it says that isn't known is passed over.
+    #[cfg(test)]
     pub fn parse(line: &str) -> Option<Mapping> {
+        Mapping::read(line, |_| {})
+    }
+
+    /// Read a line of text. What it says that isn't known is passed over, and `unknown` is told of it.
+    pub fn read(line: &str, mut unknown: impl FnMut(&str)) -> Option<Mapping> {
         let (id, rest) = line.trim().split_once(',')?;
         let (name, rest) = rest.split_once(',')?;
         let id = Guid::parse(id.get(..32).filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit()))?);
@@ -109,10 +114,16 @@ impl Mapping {
             _ if says("USE_BUTTON_LABELS") => Some(Labels::Nintendo),
             _ => None,
         };
-        for (what, value) in line.split(',').filter_map(|field| field.split_once(':')) {
+        for field in line.split(',').filter(|field| !field.is_empty()) {
+            let Some((what, value)) = field.split_once(':') else {
+                unknown(field);
+                continue;
+            };
             match (what, value) {
+                // (Some tools have what there isn't all the same.)
+                (_, "") => {}
                 ("crc", crc16) => crc = crc.or(u16::from_str_radix(crc16, 16).ok()),
-                ("type", name) => pad_type = PadType::parse(name),
+                ("type", name) if PadType::parse(name).is_some() => pad_type = PadType::parse(name),
                 ("face", "abxy") => face = Some(Labels::Xbox),
                 ("face", "axby") => face = Some(Labels::GameCube),
                 ("face", "bayx") => face = Some(Labels::Nintendo),
@@ -120,7 +131,12 @@ impl Mapping {
                 // (With a `!` before them these say the mapping is by place already.)
                 ("hint", "SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1") => swapped.push([Button::East, Button::South, Button::North, Button::West]),
                 ("hint", "SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1") => swapped.push(GAMECUBES),
-                _ => binds.extend(Output::parse(what).zip(Input::parse(value))),
+                // (What it is for is looked at by itself: `own`.)
+                ("platform" | "hint" | "sdk>=" | "sdk<=", _) => {}
+                _ => match Output::parse(what).zip(Input::parse(value)) {
+                    Some(bind) => binds.push(bind),
+                    None => unknown(field),
+                },
             }
         }
         swapped.extend(gamecubes.then_some(GAMECUBES));

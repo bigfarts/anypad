@@ -2,6 +2,7 @@
 
 use super::Mapping;
 use super::guid::Guid;
+use crate::MappingError;
 use crate::devices::System;
 use std::borrow::Cow;
 
@@ -39,25 +40,21 @@ impl Own {
         let mut own = Own::default();
         let players = value("SDL_GAMECONTROLLERCONFIG").unwrap_or_default();
         for (text, whose) in [(String::from_utf8_lossy(&file), Whose::Games), (players.into(), Whose::Players), (games.into(), Whose::Games)] {
-            for line in text.lines().map(str::trim).filter(|line| !line.starts_with('#')) {
+            for (_, line) in lines(&text) {
                 // (Steam gives only those for here.)
-                if (whose == Whose::Players || is_for_here(line)) && holds(line, android, &value) {
-                    own.put(line, whose);
+                if (whose == Whose::Players || is_for_here(line))
+                    && holds(line, android, &value)
+                    && let Some((what, mapping)) = read_line(line, |_| {})
+                {
+                    own.put(what, whose, mapping);
                 }
             }
         }
         own
     }
 
-    /// Take a line, in the place of one that is for the same.
-    fn put(&mut self, line: &str, whose: Whose) {
-        let Some((id, rest)) = line.split_once(',') else { return };
-        let (what, id) = match id.to_ascii_lowercase().as_str() {
-            "default" => (For::Any, "0".repeat(32).into()),
-            "xinput" => (For::XInput, "0".repeat(32).into()),
-            _ => (For::Device, newer_id(id, System::HERE)),
-        };
-        let Some(mapping) = Mapping::parse(&format!("{id},{rest}")) else { return };
+    /// Take one, in the place of one that is for the same.
+    fn put(&mut self, what: For, whose: Whose, mapping: Mapping) {
         match self.0.iter_mut().find(|(other, _, known)| *other == what && known.is_for_the_same(&mapping)) {
             Some((_, others, _)) if *others > whose => {}
             Some(place) => *place = (what, whose, mapping),
@@ -86,6 +83,33 @@ impl Own {
     fn others(&self, what: For) -> Option<&Mapping> {
         self.0.iter().find(|(other, ..)| *other == what).map(|(.., mapping)| mapping)
     }
+}
+
+/// What can't be read of a game's. (Those for other systems are left as they are.)
+pub fn unread(games: &str) -> Vec<MappingError> {
+    let mut unread = Vec::new();
+    for (line, text) in lines(games).filter(|(_, text)| is_for_here(text)) {
+        if read_line(text, |field| unread.push(MappingError::Field { line, field: field.into() })).is_none() {
+            unread.push(MappingError::Line { line });
+        }
+    }
+    unread
+}
+
+/// The lines that say something, with their numbers from 1.
+fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    (1..).zip(text.lines().map(str::trim)).filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
+}
+
+/// What a line is for, and its mapping. `unknown` is told of each thing in it that isn't known.
+fn read_line(line: &str, unknown: impl FnMut(&str)) -> Option<(For, Mapping)> {
+    let (id, rest) = line.split_once(',')?;
+    let (what, id) = match id.to_ascii_lowercase().as_str() {
+        "default" => (For::Any, "0".repeat(32).into()),
+        "xinput" => (For::XInput, "0".repeat(32).into()),
+        _ => (For::Device, newer_id(id, System::HERE)),
+    };
+    Some((what, Mapping::read(&format!("{id},{rest}"), unknown)?))
 }
 
 fn read(file: &str) -> Option<Vec<u8>> {
@@ -212,6 +236,17 @@ mod tests {
         assert!(here("") && !here("platform:Nothing,"));
         // (A player's are only those for here.)
         assert!(south(own("", &format!("{ID},Mine,a:b1,platform:Nothing,")).find(&[], Guid::parse(ID))).is_some());
+    }
+
+    #[test]
+    fn a_game_is_told_what_cant_be_read() {
+        let list = format!("# A list\n\n{ID},Mine,a:b1,guide:,crc:1a2b,type:ps5,face:sony,hint:ON:=1,sdk>=:30,\n{ID}\nA Pad,a:b1,\n\t{ID},Mine,a:b1,c:b2,b:q3,type:toaster,x\nzz,Mine,platform:Nothing,");
+        let field = |field: &str| MappingError::Field { line: 6, field: field.into() };
+        let unread = unread(&list);
+        assert_eq!(unread, [MappingError::Line { line: 4 }, MappingError::Line { line: 5 }, field("c:b2"), field("b:q3"), field("type:toaster"), field("x")]);
+        assert_eq!(unread[0].to_string(), "line 4 doesn't start with a controller's id and a name");
+        assert_eq!(unread[2].to_string(), "line 6 has \"c:b2\", which isn't known");
+        assert_eq!(south(own(&list, "").find(&[], Guid::parse(ID))), Some(1), "the rest of it is taken");
     }
 
     #[test]

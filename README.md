@@ -51,9 +51,9 @@ Any other joystick is a gamepad if one of the mappings SDL has for that system i
 system says which button is which.
 
 A game can bring more mappings with `Gamepads::with_mappings`, such as the
-[list that many games share](https://github.com/mdqinc/SDL_GameControllerDB). Players can have some of their own, in the
-environment as SDL has them (`SDL_GAMECONTROLLERCONFIG`), which is also how Steam hands them to a game. Those may be for
-the controllers above too.
+[list that many games share](https://github.com/mdqinc/SDL_GameControllerDB), and is told what in them can't be read.
+Players can have some of their own, in the environment as SDL has them (`SDL_GAMECONTROLLERCONFIG`), which is also how
+Steam hands them to a game. Those may be for the controllers above too.
 
 Where Steam puts gamepads of its own in front of a player's, `Info` is about the controller behind each, and they have the
 players' numbers that Steam gives them.
