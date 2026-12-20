@@ -41,7 +41,7 @@ pub struct Gamepads {
 
 /// Start reading gamepads.
 pub fn open(mappings: &str) -> Result<Gamepads, Error> {
-    let navigator = navigator().ok_or_else(|| Error("there is no window here to read gamepads through".into()))?;
+    let navigator = navigator().ok_or(Error::NoWindow)?;
     let os = navigator.user_agent().ok().and_then(|agent| Os::of(&agent));
     Ok(Gamepads { own: Own::here(mappings, None), os, pads: Pads::default(), readings: HashMap::new(), rumbles: Rumbles::default() })
 }

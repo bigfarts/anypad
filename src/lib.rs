@@ -121,16 +121,16 @@ impl Gamepads {
 }
 
 /// Why the system's gamepads can't be read.
-#[derive(Clone, Debug)]
-pub struct Error(String);
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// A desktop's system doesn't say which controllers come and go.
+    #[error("can't watch for gamepads")]
+    Watch(#[source] std::io::Error),
+    /// A browser has gamepads only for a page, and not for a worker.
+    #[error("there is no window here to read gamepads through")]
+    NoWindow,
 }
-
-impl std::error::Error for Error {}
 
 /// Something that happened on a gamepad.
 #[derive(Clone, Copy, Debug, PartialEq)]

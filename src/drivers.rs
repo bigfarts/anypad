@@ -41,7 +41,7 @@ impl Gamepads {
     pub fn open(mappings: &str, known: &'static [Mapping], watch: impl FnOnce(Arc<Reader>) -> io::Result<()>) -> Result<Gamepads, Error> {
         let own = Arc::new(Own::here(mappings, None));
         let (reader, told, wanting) = Reader::new(Steam::here(), own.clone());
-        watch(Arc::new(reader)).map_err(|why| Error(format!("watching for gamepads: {why}")))?;
+        watch(Arc::new(reader)).map_err(Error::Watch)?;
         Ok(Gamepads { roster: Roster::new(own, known), told, wanting: Some(wanting) })
     }
 }

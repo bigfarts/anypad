@@ -30,6 +30,7 @@ dependencies = [
  "objc2-game-controller",
  "objc2-io-kit",
  "rustix",
+ "thiserror",
  "wasm-bindgen",
  "web-sys",
  "windows",
