@@ -9,7 +9,7 @@ use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::mapping::numbered::{LOW, Numbered};
 use crate::drivers::reader::{Asked as Requests, Line, News, Reader};
 use crate::gamepad::{Ask, Battery, Info, Power};
-use crate::drivers::steam::Labels;
+use crate::drivers::steam::Front;
 use crate::pads::Pad;
 #[cfg(test)]
 use crate::drivers::steam::Steam;
@@ -159,8 +159,10 @@ struct Controller {
     slot: u32,
     id: UsbId,
     info: Info,
+    mapping: Mapping,
     numbered: Numbered,
-    labels: Labels,
+    /// What it is if it is one of Steam's own.
+    front: Front,
     /// The number of what it said last, or 0.
     packet: u32,
     battery: Battery,
@@ -179,19 +181,22 @@ impl Controller {
             return None;
         }
         let guid = Guid::new(bus::USB, (id.0, id.1, version), None, Some(&name), b'x', kind.0);
-        let mapping = Mapping::find(reader.steam.mappings.iter(), guid).or(XINPUT.first())?;
+        let mapping = reader.own.find(&[], guid).or(reader.own.xinput()).or(XINPUT.first())?;
         // (Where its axes rest is known. The third and the last are the triggers.)
         let numbered = Numbered::new(mapping, [6, BUTTONS.len(), 1], &[0, 0, LOW, 0, 0, LOW]);
         // (One of no known maker is most likely one of the newer ones.)
         let info = Info::mapped(&devices::full_name(id, "", &name), guid, mapping).typed(PadType::XboxOne);
         let info = Info { rumble: true, player: Some(slot as u8), ..info };
-        Some(Controller { xinput, slot, id, info, numbered, labels: Labels::of(&reader.steam), packet: 0, battery: Battery::default() })
+        let mut front = Front::of(&reader.steam);
+        front.look(Instant::now(), || xinput.steams(slot));
+        Some(Controller { xinput, slot, id, info, mapping: mapping.clone(), numbered, front, packet: 0, battery: Battery::default() })
     }
 
     /// Read it till it is gone, or not wanted.
     fn read(mut self, line: &Line) {
+        self.numbered.by_label = self.front.by_label();
         let mut held = self.pad();
-        line.tell(0, News::BySystem { info: self.info.clone().into(), twins: Twins::OfId(self.id) });
+        line.tell(0, News::BySystem { info: self.front.info(&self.info, Some(&self.mapping)).into(), twins: Twins::OfId(self.id) });
         line.tell(0, News::Holds(held));
         let mut requests = Requests::default();
         while self.look() {
@@ -202,6 +207,10 @@ impl Controller {
             }
             if !line.wanted() {
                 return;
+            }
+            if self.front.look(Instant::now(), || self.xinput.steams(self.slot)) {
+                self.numbered.by_label = self.front.by_label();
+                line.tell(0, News::Is(self.front.info(&self.info, Some(&self.mapping)).into()));
             }
             if self.pad() != held {
                 held = self.pad();
@@ -225,7 +234,6 @@ impl Controller {
         // (The number is 0 till it has said something.)
         if result == ERROR_SUCCESS.0 && state.dwPacketNumber != 0 && state.dwPacketNumber != self.packet {
             self.packet = state.dwPacketNumber;
-            self.numbered.by_label = self.labels.now(|| self.xinput.steams(self.slot));
             turn(&mut self.numbered, &state.Gamepad);
             self.battery = self.xinput.battery(self.slot);
         }
@@ -290,9 +298,11 @@ pub(super) struct Asked(Controller);
 #[cfg(test)]
 impl Asked {
     /// What is in a slot, if it is a gamepad.
-    pub fn of(slot: u32) -> Option<Asked> {
+    pub fn of(slot: u32, steam: Steam, own: crate::mapping::own::Own) -> Option<Asked> {
         let xinput = XInput::load().unwrap();
-        Controller::of(xinput, slot, xinput.kind(slot)?, &Reader::new(Steam::default()).0).map(Asked)
+        let mut controller = Controller::of(xinput, slot, xinput.kind(slot)?, &Reader::new(steam, own.into()).0)?;
+        controller.numbered.by_label = controller.front.by_label();
+        Some(Asked(controller))
     }
 
     pub fn pad(&mut self) -> Pad {
@@ -300,8 +310,8 @@ impl Asked {
         self.0.pad()
     }
 
-    pub fn info(&self) -> &Info {
-        &self.0.info
+    pub fn info(&self) -> Info {
+        self.0.front.info(&self.0.info, Some(&self.0.mapping))
     }
 
     pub fn shake(&self, strengths: [u16; 2]) {

@@ -10,6 +10,7 @@ use crate::devices::{self, System, UsbId};
 use crate::gamepad::{Info, Light, Sensor, SensorInfo};
 use crate::mapping::guid::{Guid, bus};
 use crate::mapping::numbered::Numbered;
+use crate::mapping::own::Own;
 use crate::mapping::{Input, Mapping, Output, Span};
 use crate::pads::Pad;
 use crate::{Axis, Button};
@@ -135,7 +136,7 @@ pub struct Reading {
 
 impl Reading {
     /// How a device is read, and what it is, if it is a gamepad. `version` is Android's.
-    pub fn of(device: &Device, version: i32, own: &[Mapping]) -> Option<(Reading, Info)> {
+    pub fn of(device: &Device, version: i32, own: &Own) -> Option<(Reading, Info)> {
         const DPAD_SOURCE: i32 = 0x201;
         const GAMEPAD: i32 = 0x401;
         const JOYSTICK_CLASS: i32 = 0x10;
@@ -175,7 +176,7 @@ impl Reading {
 
         let older = if version <= 28 { ANDROID_TO_28 } else { &[] };
         let automatic = || automatic(device.id, buttons, marks(&axes), version).map(|binds| Mapping { name: joy_con(device.id), ..Mapping::made(guid, binds) });
-        let mapping = Mapping::find(own.iter().chain(older).chain(ANDROID), guid).cloned().or_else(automatic)?;
+        let mapping = own.find(older.iter().chain(ANDROID), guid).cloned().or_else(automatic).or_else(|| own.any().cloned())?;
         let numbered = Numbered::new(&mapping, [axes.len(), count, 0], &Numbered::rests(device.id, axes.len())).unasked();
         let info = Info {
             // (Its id has what it has in its version's place.)
@@ -351,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_gamepad_of_no_known_kind_is_read() {
-        let (mut reading, about) = Reading::of(&gamepad(), 35, &[]).unwrap();
+        let (mut reading, about) = Reading::of(&gamepad(), 35, &Own::default()).unwrap();
         assert_eq!(about.name, "Gamepad");
         reading.motion(|axis| if axis == axis::BRAKE { 0.0 } else { 0.1 });
         reading.motion(|axis| match axis {
@@ -370,7 +371,7 @@ mod tests {
     #[test]
     fn it_has_what_android_says() {
         let device = Device { motors: 1, sensors: vec![Sensor::Accelerometer], ..gamepad() };
-        let (reading, about) = Reading::of(&device, 35, &[]).unwrap();
+        let (reading, about) = Reading::of(&device, 35, &Own::default()).unwrap();
         assert!(about.rumble && about.light == Light::None);
         assert_eq!(about.sensors.iter().map(|sensor| sensor.sensor).collect::<Vec<_>>(), [Sensor::Accelerometer]);
         assert_eq!((reading.strengths([u16::MAX, 0]), reading.strengths([u16::MAX; 2])), (vec![153], vec![255]));
@@ -379,7 +380,7 @@ mod tests {
     #[test]
     fn a_keyboard_is_none() {
         let keyboard = Device { sources: 0x301, is_keyboard: true, ..gamepad() };
-        assert!(Reading::of(&keyboard, 35, &[]).is_none());
-        assert!(Reading::of(&Device { sources: SOURCES, ..keyboard }, 35, &[]).is_some(), "a gamepad with letters of its own is one");
+        assert!(Reading::of(&keyboard, 35, &Own::default()).is_none());
+        assert!(Reading::of(&Device { sources: SOURCES, ..keyboard }, 35, &Own::default()).is_some(), "a gamepad with letters of its own is one");
     }
 }

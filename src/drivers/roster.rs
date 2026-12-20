@@ -4,11 +4,15 @@
 
 use super::hid::Half;
 use super::reader::{Key, News, Sent};
+use super::renumbered::Renumbered;
 use crate::Id;
 use crate::devices::ids::*;
 use crate::devices::{PadType, UsbId};
 use crate::gamepad::{Ask, Info};
+use crate::mapping::Mapping;
+use crate::mapping::own::Own;
 use crate::pads::{Pad, Pads};
+use std::sync::Arc;
 
 #[derive(Default)]
 pub struct Roster {
@@ -17,6 +21,11 @@ pub struct Roster {
     controllers: Vec<Controller>,
     /// The HID devices with a driver that may be the one for them, and whether it is.
     tried: Vec<(u64, (UsbId, PadType), bool)>,
+    /// The game's and its players' own mappings, and the system's.
+    own: Arc<Own>,
+    known: &'static [Mapping],
+    /// The gamepads read by a driver here that have one all the same.
+    renumbered: Vec<(Made, Renumbered)>,
 }
 
 /// What a gamepad is made of.
@@ -75,6 +84,10 @@ struct Controller {
 }
 
 impl Roster {
+    pub fn new(own: Arc<Own>, known: &'static [Mapping]) -> Roster {
+        Roster { own, known, ..Roster::default() }
+    }
+
     pub fn take(&mut self, Sent { key, news }: Sent) {
         let controller = |info: Box<Info>| Controller { key, info: *info, bluetooth: false, serial: String::new(), half: None, pad: None, partner: None, by_system: None, was_twin: false };
         match news {
@@ -93,7 +106,11 @@ impl Roster {
             News::Is(info) => {
                 if let Some(at) = self.controllers.iter().position(|controller| controller.key == key) {
                     self.controllers[at].info = *info;
-                    self.gamepads().iter().filter(|(made, _)| made.has(key)).for_each(|(made, _)| self.pads.set_info(made, self.info(*made)));
+                    for (made, _) in self.gamepads().iter().filter(|(made, _)| made.has(key)) {
+                        let info = self.read(*made);
+                        self.renumbered.iter_mut().filter(|(of, _)| of == made).for_each(|(_, renumbered)| renumbered.is(&info));
+                        self.pads.set_info(made, self.info(*made));
+                    }
                 }
             }
             News::Sensed(sensed) => {
@@ -214,6 +231,15 @@ impl Roster {
 
     /// What a gamepad is.
     fn info(&self, made: Made) -> Info {
+        let info = self.read(made);
+        match self.renumbered.iter().find(|(of, _)| *of == made) {
+            Some((_, renumbered)) => renumbered.info(info),
+            None => info,
+        }
+    }
+
+    /// The same, without what a mapping makes of it.
+    fn read(&self, made: Made) -> Info {
         let info = |key| self.here(key).map(|controller| (controller.half, &controller.info));
         match made {
             Made::Of(key) => match info(key) {
@@ -229,11 +255,20 @@ impl Roster {
     fn show(&mut self) {
         let gamepads = self.gamepads();
         self.pads.retain(|key| gamepads.iter().any(|(one, _)| one == key));
+        self.renumbered.retain(|(key, _)| gamepads.iter().any(|(one, _)| one == key));
         for (made, pad) in gamepads {
-            let info = (!self.pads.has(&made)).then(|| self.info(made));
-            if let Some(info) = info {
-                self.pads.connect(&made, info);
+            if !self.pads.has(&made) {
+                let info = self.read(made);
+                // (The system's own joysticks have had theirs already.)
+                if let Some(mapping) = self.own.find(self.known, info.guid).filter(|_| info.guid.driver() == b'h') {
+                    self.renumbered.push((made, Renumbered::new(&info, mapping)));
+                }
+                self.pads.connect(&made, self.info(made));
             }
+            let pad = match self.renumbered.iter_mut().find(|(of, _)| *of == made) {
+                Some((_, renumbered)) => renumbered.pad(&pad),
+                None => pad,
+            };
             self.pads.update(&made, pad);
         }
     }

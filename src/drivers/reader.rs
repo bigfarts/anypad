@@ -6,6 +6,7 @@ use super::roster::Twins;
 use super::steam::Steam;
 use crate::devices::{self, PadType, System, UsbId};
 use crate::gamepad::{Ask, Info, Sensed};
+use crate::mapping::own::Own;
 use crate::pads::Pad;
 use crate::rumbles::Rumbles;
 use std::collections::HashMap;
@@ -129,6 +130,8 @@ impl Told {
 /// What every device found is handed to.
 pub struct Reader {
     pub steam: Steam,
+    /// The game's and its players' own mappings.
+    pub own: Arc<Own>,
     told: Arc<Told>,
     wanted: Weak<()>,
     /// How many devices there have been.
@@ -142,9 +145,9 @@ impl Reader {
     }
 
     /// One, what its threads tell, and what they go on for as long as it is kept.
-    pub fn new(steam: Steam) -> (Reader, Arc<Told>, Arc<()>) {
+    pub fn new(steam: Steam, own: Arc<Own>) -> (Reader, Arc<Told>, Arc<()>) {
         let (told, wanting) = (Arc::new(Told::default()), Arc::new(()));
-        (Reader { steam, told: told.clone(), wanted: Arc::downgrade(&wanting), devices: AtomicU64::new(0) }, told, wanting)
+        (Reader { steam, own, told: told.clone(), wanted: Arc::downgrade(&wanting), devices: AtomicU64::new(0) }, told, wanting)
     }
 
     pub fn wanted(&self) -> bool {
@@ -270,7 +273,7 @@ mod tests {
     /// A rumble ends by itself, one that goes on is asked for again, and the last that is asked for counts.
     #[test]
     fn a_rumble_is_over_in_time() {
-        let (reader, told, wanting) = Reader::new(Steam::default());
+        let (reader, told, wanting) = Reader::new(Steam::default(), Arc::default());
         let (line, mut asked, start) = (reader.line(), Asked::default(), Instant::now());
         let at = |ms| start + Duration::from_millis(ms);
         let rumble = |low, ms| told.ask((0, 0), Ask::Rumble([low, 0], Duration::from_millis(ms)));
@@ -295,7 +298,7 @@ mod tests {
     /// What nobody takes doesn't pile up, and what each controller holds is right all the same.
     #[test]
     fn no_more_is_kept_than_needed() {
-        let (reader, told, _wanting) = Reader::new(Steam::default());
+        let (reader, told, _wanting) = Reader::new(Steam::default(), Arc::default());
         let lines = [reader.line(), reader.line()];
         let mut pad = Pad::default();
         for turn in 0..KEPT {

@@ -371,7 +371,7 @@ fn about(controller: &Controller, number: u8, model: Model) -> Info {
     };
     if number == 11 {
         // (It is no Switch Pro Controller, but its buttons are where that has them.)
-        info.labels = Labels::Nintendo;
+        info.labels = Some(Labels::Nintendo);
     }
     info.guid.0[15] = number;
     info

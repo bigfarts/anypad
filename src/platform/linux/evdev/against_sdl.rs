@@ -8,11 +8,12 @@ use crate::platform::{Backend, open};
 use crate::drivers::Gamepads;
 use super::super::emulated::{Paired, reports, soon};
 use super::super::ready;
-use crate::oracle::{Dice, Oracle, State, in_words, named, near, needs, same, state};
+use crate::oracle::{Dice, Oracle, State, in_words, named, near, needs, players, same, state, steams_file};
 use crate::EventKind;
 use rustix::event::{PollFd, PollFlags};
 use rustix::ioctl::{Ioctl, IoctlOutput, Opcode, opcode};
 use std::ffi::c_void;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -62,6 +63,17 @@ struct Made {
 }
 
 impl Pad {
+    /// Its id for mappings.
+    fn guid(&self) -> Guid {
+        Guid::new(self.bus, self.ids.into(), None, Some(&self.name), 0, 0)
+    }
+
+    /// How many axes, buttons and hats it has at least.
+    fn counts(&self) -> [usize; 3] {
+        let axes = self.axes.iter().filter(|(axis, _)| !(HATS..HATS_END).contains(axis)).count();
+        [axes, self.keys.len(), usize::from(self.axes.iter().any(|(axis, _)| *axis == HATS))]
+    }
+
     fn make(&self) -> Made {
         let mut device = File::options().read(true).write(true).open("/dev/uinput").unwrap();
         let set = |number, value: u16| {
@@ -253,11 +265,18 @@ fn unknown(number: u16, dice: &mut Dice) -> Pad {
 fn devices() {
     // (SDL watches a folder that is only there while there is something in it.)
     let _keyboard = Pad { keys: vec![30], name: "A Keyboard".into(), ..Pad::default() }.make();
-    let (mut oracle, mut gamepads, mut dice) = (Oracle::given(), open().unwrap(), Dice::NEW);
+    let mut dice = Dice::NEW;
     // (SDL's has no comma between these, so it reads them as one.)
     let joined = [0x03000000632500007805000011010000, 0x03000000790000001600000011010000, 0x03000000632500007505000011010000].map(Guid::hex);
     let known: Vec<Pad> = EVDEV.iter().filter(|mapping| !joined.contains(&mapping.id)).map(|mapping| of_mapping(mapping, &mut dice)).collect();
     let unknown: Vec<Pad> = (0..600).map(|number| unknown(number, &mut dice)).collect();
+    // A third have a mapping of their player's own. SDL's are in a file.
+    let has_own = known.iter().chain(&unknown).enumerate().filter(|(number, _)| number % 3 == 0);
+    let own: Vec<String> = has_own.map(|(_, pad)| players(pad.guid(), pad.counts(), &mut dice) + if pad.name.len() % 2 == 0 { "platform:Linux,\n" } else { ",platform:linux,\n" }).collect();
+    let (own, file) = (own.concat() + "03000000341200000070000000010000,Not,a:b0,platform:Windows,\n", std::env::temp_dir().join("anypad-mappings"));
+    fs::write(&file, &own).unwrap();
+    let mut oracle = Oracle::new(Command::new(std::env::var("ANYPAD_ORACLE").unwrap()).env("SDL_GAMECONTROLLERCONFIG_FILE", &file));
+    let mut gamepads = open(&own).unwrap();
     // Both have it now, or this is what is different.
     let agree = |gamepads: &mut Gamepads, sdl: State| {
         let until = Instant::now() + Duration::from_millis(500);
@@ -331,6 +350,41 @@ fn devices() {
     assert!(!failed, "this differs from SDL");
 }
 
+/// Steam's own gamepads are said to be what is behind them, and have its buttons.
+#[test]
+#[ignore = "needs Linux as root, and SDL: tools/against-sdl/build-systems.sh"]
+fn steams() {
+    let _keyboard = Pad { keys: vec![30], name: "A Keyboard".into(), ..Pad::default() }.make();
+    let file = steams_file();
+    let environment = [("SteamVirtualGamepadInfo", file.to_str().unwrap()), ("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1")];
+    // SAFETY: these tests run one after the other, and nothing else reads the environment now.
+    environment.iter().for_each(|(name, value)| unsafe { std::env::set_var(name, value) });
+    let keys = [SOUTH, EAST, NORTH, WEST, SHOULDERS[0], SHOULDERS[1], SELECT, START, MODE, STICKS[0], STICKS[1]];
+    let axes = [X, Y, Z, RX, RY, RZ].map(|axis| (axis, Range { at: 0, low: if matches!(axis, Z | RZ) { 0 } else { -32768 }, high: 32767, other: [0; 3] }));
+    for slot in 0..5 {
+        let ids = [VENDOR_VALVE, PRODUCT_STEAM_VIRTUAL_GAMEPAD, 1];
+        let pad = Pad { bus: 3, ids, name: format!("Microsoft X-Box 360 pad {slot}"), keys: keys.into(), axes: axes.iter().cloned().chain([(HATS, HAT), (HATS + 1, HAT)]).collect(), ..Pad::default() };
+        let mut made = pad.make();
+        let (mut oracle, mut gamepads) = (Oracle::given(), open("").unwrap());
+        oracle.ask("");
+        soon("the pad", || gamepads.held());
+        let (sdl, ours) = (oracle.say("i"), in_words(gamepads.gamepads().next().unwrap().info()));
+        println!("{ours}");
+        assert_eq!(sdl, ours);
+        assert_eq!(gamepads.gamepads().next().unwrap().player(), Some(slot));
+        for key in keys {
+            for down in [1, 0] {
+                made.says(&[(KEY, key, down), (SYN, REPORT, 0)]);
+                let sdl = oracle.ask("");
+                assert_eq!(sdl.as_ref().map(|held| held.buttons.len()), Some(down as usize));
+                soon("the same", || same(&sdl, &gamepads.held()).then_some(()));
+            }
+        }
+    }
+    // SAFETY: as above.
+    environment.iter().for_each(|(name, _)| unsafe { std::env::remove_var(name) });
+}
+
 /// A joystick's motors are told the same, whatever kind they are.
 #[test]
 #[ignore = "needs Linux as root, and SDL: tools/against-sdl/build-systems.sh"]
@@ -341,7 +395,7 @@ fn motors() {
     for motors in [vec![RUMBLE], vec![RUMBLE, PERIODIC, SINE], vec![PERIODIC, SINE]] {
         let axes = [X, Y].map(|axis| (axis, Range { at: 0, low: -32768, high: 32767, other: [0; 3] }));
         let made = Pad { ids: [0x1234, 0x7777, 1], keys: vec![SOUTH, EAST], axes: axes.into(), name: "A Pad".into(), motors, ..Pad::default() }.make();
-        let (mut oracle, mut gamepads) = (Oracle::given(), open().unwrap());
+        let (mut oracle, mut gamepads) = (Oracle::given(), open("").unwrap());
         oracle.ask("");
         let pad = soon("the pad", || gamepads.held().and_then(|_| gamepads.gamepads().next().map(|pad| pad.id())));
         let (sdl, ours) = (oracle.say("i"), in_words(gamepads.gamepads().next().unwrap().info()));
@@ -404,7 +458,7 @@ fn sensors() {
         soon("its sensors", || nodes("/dev/input", "event").iter().any(has_sensors).then_some(()));
         // (It isn't to be read over HID.)
         nodes("/dev", "hidraw").into_iter().for_each(|node| fs::remove_file(node).unwrap());
-        let (mut oracle, mut gamepads, mut count) = (Oracle::given(), open().unwrap(), 0_u32);
+        let (mut oracle, mut gamepads, mut count) = (Oracle::given(), open("").unwrap(), 0_u32);
         oracle.ask("");
         let pad = soon("the pad", || gamepads.held().and_then(|_| gamepads.gamepads().next().map(|pad| pad.id())));
         let (sdl, ours) = (oracle.say("i"), in_words(gamepads.gamepads().next().unwrap().info()));
@@ -464,7 +518,7 @@ fn sensors() {
 #[ignore = "needs Linux as root: tools/in-linux.sh"]
 fn sensors_come_later() {
     let id = (0x1234, 0x7777);
-    let mut gamepads = open().unwrap();
+    let mut gamepads = open("").unwrap();
     let _pad = Paired::new(id, "A Pad", GAMEPAD, Vec::new());
     let there = soon("the pad", || gamepads.held().and_then(|_| gamepads.gamepads().next().map(|pad| (pad.id(), pad.info().sensors.len()))));
     assert_eq!(there.1, 0);
@@ -486,7 +540,7 @@ fn what_is_lost_is_asked_for() {
     let faces = [(SOUTH, Button::South), (EAST, Button::East), (NORTH, Button::West), (WEST, Button::North), (SELECT, Button::Back), (START, Button::Start)];
     let axes = [X, Y].map(|axis| (axis, Range { at: 0, low: -32768, high: 32767, other: [0; 3] }));
     let pad = Pad { ids: [0x1234, 0x7777, 1], keys: faces.map(|(key, _)| key).into(), axes: axes.into(), name: "A Pad".into(), ..Pad::default() };
-    let (mut made, mut gamepads, mut dice) = (pad.make(), open().unwrap(), Dice::NEW);
+    let (mut made, mut gamepads, mut dice) = (pad.make(), open("").unwrap(), Dice::NEW);
     for round in 0..200 {
         let mut held = [false; 6];
         let events: Vec<_> = (0..2000).map(|_| (dice.below(6), dice.below(2))).collect();

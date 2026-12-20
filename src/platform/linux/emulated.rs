@@ -307,7 +307,7 @@ fn an_adapter() {
     let plugged = Plugged::new(0, Device { descriptor: reports(0x21, 36), ..Device::new(ADAPTER, (0, 0, 0), vec![interface]) });
     soon("the kernel's driver", || driver(ADAPTER).filter(|driver| driver == "usbhid"));
 
-    let mut gamepads = open().unwrap();
+    let mut gamepads = open("").unwrap();
     soon("its start", || plugged.state().heard.contains(&(2, vec![0x13])).then_some(()));
     assert!(plugged.state().asked_for.contains(&[0x21, 11, 1, 0, 0, 0, 0, 0]), "it wasn't told to send whole reports");
     assert_ne!(driver(ADAPTER).as_deref(), Some("usbhid"), "the kernel's driver still has it");
@@ -326,7 +326,7 @@ fn an_adapter() {
     drop(gamepads);
     soon("the kernel's driver to have it back", || driver(ADAPTER).filter(|driver| driver == "usbhid"));
 
-    let mut gamepads = open().unwrap();
+    let mut gamepads = open("").unwrap();
     event_of(&mut gamepads, &plugged, || report(0), EventKind::Connected);
     drop(plugged);
     event(&mut gamepads, EventKind::Disconnected);
@@ -343,7 +343,7 @@ fn an_xbox_one_controller() {
     let device = Device { answers, ..Device::new((VENDOR_MICROSOFT, 0x02dd), class, vec![first, (class, 1, Vec::new())]) };
     let plugged = Plugged::new(1, device);
     plugged.says(2, Said::Packet(hello));
-    let mut gamepads = open().unwrap();
+    let mut gamepads = open("").unwrap();
     event(&mut gamepads, EventKind::Connected);
     for set in [[0x01, 11, 1, 0, 0, 0, 0, 0], [0x01, 11, 0, 0, 1, 0, 0, 0]] {
         assert!(plugged.state().asked_for.contains(&set), "{set:?} isn't in {:?}", plugged.state().asked_for);
@@ -361,11 +361,11 @@ fn an_xbox_360_controller() {
     let _turn = turn();
     let interface = ((0xff, 93, 1), 1, vec![endpoint(0x81, TransferType::Interrupt), endpoint(0x01, TransferType::Interrupt)]);
     let plugged = Plugged::new(2, Device::new((VENDOR_HORI, 0xfff0), (0xff, 0xff, 0xff), vec![interface]));
-    let mut gamepads = open().unwrap();
+    let mut gamepads = open("").unwrap();
     event(&mut gamepads, EventKind::Connected);
     assert!(plugged.state().asked_for.contains(&[0xc1, 1, 0, 1, 0, 0, 20, 0]));
     // (Those dropped have it for a while yet.)
-    drop(std::mem::replace(&mut gamepads, open().unwrap()));
+    drop(std::mem::replace(&mut gamepads, open("").unwrap()));
     event(&mut gamepads, EventKind::Connected);
     let mut report = vec![0; 20];
     (report[1], report[3]) = (20, 0x10);
@@ -401,11 +401,11 @@ fn commands() {
 fn a_switch_2_controller() {
     let _turn = turn();
     let plugged = Plugged::new(4, switch_2(vec![(String::new(), vec![1])]));
-    let mut gamepads = open().unwrap();
+    let mut gamepads = open("").unwrap();
     event(&mut gamepads, EventKind::Connected);
     assert!(plugged.state().heard.iter().any(|(endpoint, command)| *endpoint == 2 && command[..2] == [3, 0x91]), "{:?}", plugged.state().heard);
     // (Those dropped have it for a while yet.)
-    drop(std::mem::replace(&mut gamepads, open().unwrap()));
+    drop(std::mem::replace(&mut gamepads, open("").unwrap()));
     event(&mut gamepads, EventKind::Connected);
     let mut report = vec![0; 64];
     (report[0], report[5]) = (5, 0x04);
@@ -418,7 +418,7 @@ fn a_switch_2_controller() {
 #[ignore = "needs Linux as root: tools/in-linux.sh"]
 fn a_hid_controller_over_usb() {
     let _turn = turn();
-    let mut gamepads = open().unwrap();
+    let mut gamepads = open("").unwrap();
     for _ in 0..2 {
         let interface = ((HID, 0, 0), 1, vec![endpoint(0x84, TransferType::Interrupt), endpoint(0x03, TransferType::Interrupt)]);
         let mut says = vec![0; 48];
@@ -491,7 +491,7 @@ impl Drop for Paired {
 fn a_controller_over_bluetooth() {
     let _turn = turn();
     let paired = Paired::new((VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_S_REV2_BLUETOOTH), "Xbox Wireless Controller", &described_xbox_one(), Vec::new());
-    let mut gamepads = open().unwrap();
+    let mut gamepads = open("").unwrap();
     event(&mut gamepads, EventKind::Connected);
     let mut report = [0; 17];
     (report[0], report[14]) = (1, 0x10);
@@ -520,7 +520,7 @@ fn a_controller_there_is_twice() {
     soon("its joystick", || (!nodes("/dev/input", "js").is_empty()).then_some(()));
     // (Long enough for every device there is.)
     let found = || {
-        let (mut gamepads, until, mut events) = (open().unwrap(), Instant::now() + Duration::from_millis(400), Vec::new());
+        let (mut gamepads, until, mut events) = (open("").unwrap(), Instant::now() + Duration::from_millis(400), Vec::new());
         while Instant::now() < until {
             events.extend(gamepads.poll());
             std::thread::sleep(Duration::from_millis(5));
@@ -553,7 +553,7 @@ fn a_controller_comes_as_reading_starts() {
         .filter_map(|round| {
             let paired = Paired::new((VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_S_REV2_BLUETOOTH), "Xbox Wireless Controller", &described_xbox_one(), Vec::new());
             std::thread::sleep(Duration::from_micros(round * 50));
-            let mut gamepads = open().unwrap();
+            let mut gamepads = open("").unwrap();
             event(&mut gamepads, EventKind::Connected);
             std::thread::sleep(Duration::from_millis(60));
             let more: Vec<_> = gamepads.poll().into_iter().map(|event| event.kind).collect();
@@ -574,7 +574,7 @@ fn a_steam_controller_over_bluetooth() {
         let mut answer = [number, &[0xc0, 0x83]].concat();
         answer.resize(number.len() + 19, 0);
         let paired = Paired::new((VENDOR_VALVE, 0x1106), "SteamController", &reports(3, 19), vec![(3, answer)]);
-        let mut gamepads = open().unwrap();
+        let mut gamepads = open("").unwrap();
         event(&mut gamepads, EventKind::Connected);
         drop(paired);
         event(&mut gamepads, EventKind::Disconnected);

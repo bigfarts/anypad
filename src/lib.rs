@@ -19,9 +19,9 @@
 //! Each pad is its own: an [`Event`] says which it came from. Buttons are named by where they are, not by what is
 //! printed on them, so [`Button::South`] is an Xbox pad's A, a PlayStation's cross and a Switch's B.
 //!
-//! A gamepad has a player's number: the lowest that no other has, unless its system has one for it, and it keeps that
-//! till it is gone. A controller with lights for it shows it. It can be asked to rumble and more ([`Gamepad::rumble`]), which is done
-//! with the next poll.
+//! A gamepad has a player's number: the lowest that no other has, unless Steam or its system has one for it. It keeps that
+//! till it is gone, and a controller with lights for it shows it. It can be asked to rumble and more
+//! ([`Gamepad::rumble`]), which is done with the next poll.
 //!
 //! | system | read through |
 //! | --- | --- |
@@ -63,7 +63,22 @@ pub struct Gamepads(platform::Gamepads);
 impl Gamepads {
     /// Start reading gamepads.
     pub fn new() -> Result<Gamepads, Error> {
-        platform::open().map(Gamepads)
+        Gamepads::with_mappings("")
+    }
+
+    /// The same, with mappings of the game's own, a line for each as SDL and its tools have them, such as the whole of
+    /// [a list that many games share](https://github.com/mdqinc/SDL_GameControllerDB). Those for other systems are left.
+    ///
+    /// They go before the ones known here, and those that Steam or a player gives in the environment before them.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), anypad::Error> {
+    /// let gamepads = anypad::Gamepads::with_mappings(&std::fs::read_to_string("gamecontrollerdb.txt").unwrap_or_default())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_mappings(mappings: &str) -> Result<Gamepads, Error> {
+        platform::open(mappings).map(Gamepads)
     }
 
     /// What happened since the last poll, in order. Every pad says [`EventKind::Connected`] before anything else,
@@ -197,7 +212,7 @@ mod tests {
     /// What is asked of them is done with the next poll, in the order they are in.
     #[test]
     fn what_is_asked_waits_for_the_poll() {
-        let mut gamepads = Gamepads(platform::Gamepads::open(|_| Ok(())).unwrap());
+        let mut gamepads = Gamepads(platform::Gamepads::open("", &[], |_| Ok(())).unwrap());
         for key in [(1000, 0), (1001, 0)] {
             let found = News::Found { info: Box::default(), bluetooth: false, serial: String::new(), half: None };
             [found, News::Holds(Pad::default())].into_iter().for_each(|news| gamepads.0.roster.take(Sent { key, news }));

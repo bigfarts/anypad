@@ -6,8 +6,12 @@ use super::controller::bench::{Bench, Script, hex};
 use super::gip::tests::{CAN_SAY_WHEN, CAN_SHARE, CLASS, hello, packet, says_it_is};
 use super::switch::tests::{answers, owners, owners_sensors, pack};
 use super::*;
+use crate::drivers::renumbered::{Renumbered, numbers};
+use crate::drivers::steam::Steam;
 use crate::gamepad::{Ask, Info};
-use crate::oracle::{Dice, Held, Oracle, State, near, state};
+use crate::mapping::{Input, Mapping, Output, Span};
+use crate::oracle::{Dice, Held, Oracle, State, in_words, near, players_of, state, steams_file};
+use crate::pads::{AXES, BUTTONS};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::process::Command;
@@ -23,6 +27,10 @@ struct Case {
     script: Script,
     /// Whether it is a Joy-Con held as one of a pair.
     upright: bool,
+    /// Whether Steam says what is behind its own gamepads.
+    steams: bool,
+    /// Axes that its kind of report doesn't have, though it is said to have all.
+    lacks: &'static [Axis],
     /// How far its triggers may be from SDL's, in 32767ths.
     triggers: u32,
     /// What it says before its reports.
@@ -47,7 +55,7 @@ struct Case {
 impl Case {
     fn new(what: &'static str, id: UsbId, bluetooth: bool, report: Report) -> Case {
         let info = Listed { id, bluetooth, version: 0x100, usages: vec![(1, 5)], product: "Controller".into(), ..Listed::default() };
-        Case { what, info, script: Script::default(), upright: false, triggers: 2, hello: None, talks: true, report, tidy: |_| {}, again: None, knows: &[], lengths: 1..=47, leap: i128::MAX, settles: Duration::ZERO }
+        Case { what, info, script: Script::default(), upright: false, steams: false, lacks: &[], triggers: 2, hello: None, talks: true, report, tidy: |_| {}, again: None, knows: &[], lengths: 1..=47, leap: i128::MAX, settles: Duration::ZERO }
     }
 
     fn named(mut self, name: &str) -> Case {
@@ -69,6 +77,17 @@ impl Case {
 
     fn upright(mut self) -> Case {
         self.upright = true;
+        self
+    }
+
+    /// One that stands in front of another.
+    fn steams(mut self, number: u8) -> Case {
+        (self.steams, self.info.version, self.info.product) = (true, 0, format!("GamePad-{number}"));
+        self
+    }
+
+    fn without(mut self, axes: &'static [Axis]) -> Case {
+        self.lacks = axes;
         self
     }
 
@@ -458,10 +477,10 @@ fn gip() -> Vec<Case> {
         rock_candy,
         says("Xbox One arcade stick", (VENDOR_HORI, 0xfff0), [1, 0], "Windows.Xbox.Input.ArcadeStick", &[], report::<30>).knows(NO_SHARE),
         silent("Razer's Atrox", (VENDOR_RAZER, PRODUCT_RAZER_ATROX), report::<14>),
-        says("Xbox One flight stick", (VENDOR_HORI, 0xfff0), [1, 0], "Microsoft.Xbox.Input.FlightStick", &[], report::<20>).knows(NO_SHARE),
+        says("Xbox One flight stick", (VENDOR_HORI, 0xfff0), [1, 0], "Microsoft.Xbox.Input.FlightStick", &[], report::<20>).knows(NO_SHARE).without(&[Axis::RightY, Axis::TriggerRight]),
         silent("Thrustmaster's HOTAS One", (VENDOR_THRUSTMASTER, PRODUCT_THRUSTMASTER_T_FLIGHT_HOTAS_ONE), report::<22>),
         says("PDP's guitar, Xbox One", (VENDOR_PDP, 0x0170), [1, 0], "PDP.Xbox.Guitar.Jaguar", &[], guitars).knows(NO_SHARE),
-        says("Mad Catz's drums, Xbox One", (VENDOR_MADCATZ, 0x4262), [1, 0], "MadCatz.Xbox.Drums.Glam", &[], report::<6>).knows(NO_SHARE),
+        says("Mad Catz's drums, Xbox One", (VENDOR_MADCATZ, 0x4262), [1, 0], "MadCatz.Xbox.Drums.Glam", &[], report::<6>).knows(NO_SHARE).without(&AXES),
     ]
 }
 
@@ -771,6 +790,11 @@ fn others() -> Vec<Case> {
         Case::new("Xbox 360, wired", (VENDOR_ASTRO, PRODUCT_ASTRO_C40_XBOX360), false, |dice| anyhow(dice, 20, &[0, 20]))
             // (SDL says it has a touchpad, which is never pressed.)
             .knows(&[(12, "107fff", "7fff")]),
+        Case::new("Steam's, in front of a DualSense", (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRED_CONTROLLER), false, |dice| anyhow(dice, 20, &[0, 20])).steams(1),
+        Case::new("Steam's, in front of a Switch Pro", (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRED_CONTROLLER), false, |dice| anyhow(dice, 20, &[0, 20])).steams(2),
+        Case::new("Steam's, in front of an Xbox's", (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRED_CONTROLLER), false, |dice| anyhow(dice, 20, &[0, 20])).steams(3),
+        Case::new("Steam's, in front of two halves", (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRED_CONTROLLER), false, |dice| anyhow(dice, 20, &[0, 20])).steams(4),
+        Case::new("Steam's, in front of nothing", (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRED_CONTROLLER), false, |dice| anyhow(dice, 20, &[0, 20])).steams(5),
         Case::new("Xbox 360, raw USB", (0x0e6f, 0xfff0), false, |dice| anyhow(dice, 20, &[0, 20])).raw((0xff, 93, 1)),
         Case::new("Xbox 360, receiver, raw USB", (VENDOR_MICROSOFT, 0xfff0), false, receiver).raw((0xff, 93, 129)),
         Case::new("Xbox 360, receiver", (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRELESS_RECEIVER), false, receiver),
@@ -778,7 +802,7 @@ fn others() -> Vec<Case> {
 }
 
 /// SDL, with the device of a case that has sent these reports.
-fn sdl(program: &str, case: &Case, first: &[Vec<u8>]) -> Oracle {
+fn sdl(program: &str, case: &Case, first: &[Vec<u8>], mappings: &str) -> Oracle {
     let info = &case.info;
     let mut command = Command::new(program);
     command
@@ -793,7 +817,11 @@ fn sdl(program: &str, case: &Case, first: &[Vec<u8>]) -> Oracle {
         .args(case.script.commands.iter().map(|(asked, said)| format!("c{asked}={}", hex(said))))
         .args((!info.descriptor.is_empty()).then(|| format!("d{}", hex(&info.descriptor))))
         .args(first.iter().map(|report| format!("r{}", hex(report))))
-        .env("SDL_JOYSTICK_HIDAPI_VERTICAL_JOY_CONS", u8::from(case.upright).to_string());
+        .env("SDL_JOYSTICK_HIDAPI_VERTICAL_JOY_CONS", u8::from(case.upright).to_string())
+        .env("SDL_GAMECONTROLLERCONFIG", mappings);
+    if case.steams {
+        command.env("SteamVirtualGamepadInfo", steams_file()).env("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1");
+    }
     Oracle::new(&mut command)
 }
 
@@ -806,9 +834,9 @@ fn is(bench: &Bench, upright: bool) -> Info {
 }
 
 /// What this library's holds, and has felt since the last.
-fn holds(bench: &mut Bench, upright: bool) -> State {
+fn holds(bench: &mut Bench, upright: bool) -> (Option<Pad>, State) {
     let mut felt = std::mem::take(&mut bench.sensed);
-    let mut pad = bench.pad?;
+    let Some(mut pad) = bench.pad else { return (None, None) };
     if let (Some((_, Some(half))), false) = (&bench.found, upright) {
         pad = half.sideways(&pad);
     }
@@ -818,7 +846,103 @@ fn holds(bench: &mut Bench, upright: bool) -> State {
     {
         felt.iter_mut().for_each(|sensed| *sensed = half.felt_sideways(*sensed));
     }
-    Some(Held { felt, ..state(&pad) })
+    (Some(pad), Some(Held { felt, ..state(&pad) }))
+}
+
+/// A controller with a mapping of a player's own.
+struct Moved {
+    line: String,
+    mapping: Mapping,
+    /// What it makes of what the driver says, and of each axis a little lower, a little higher and in the very middle if it
+    /// is near that. Where one thing becomes another SDL may have the other: it rounds an axis, and leaves it where it
+    /// started till it has moved some way. The last has a stick that is all the way down all the way up: SDL turns some
+    /// around, and their lowest number has no other side.
+    moved: [Renumbered; 5],
+    /// How far SDL may be from that.
+    near: i32,
+    /// What it has that has no number.
+    missing: Vec<String>,
+}
+
+impl Moved {
+    /// One for a controller like this, with all that it turns out to have.
+    fn of(mut bench: Bench, case: &Case) -> Moved {
+        let mut dice = Dice::NEW;
+        dice.reports = case.talks.into();
+        for _ in 0..10 {
+            bench.wait(APART);
+            bench.says(&(case.report)(&mut dice));
+            dice.reports += 1;
+        }
+        let info = is(&bench, case.upright);
+        let has = |output: &Output| match output {
+            Output::Press(button) => info.buttons.contains(button),
+            Output::Move(axis, _) => info.axes.contains(axis) && !case.lacks.contains(axis),
+        };
+        let numbers = numbers(&info);
+        let is_numbered = |is: &dyn Fn(&Output) -> bool| numbers.iter().any(|(output, _)| is(output));
+        let buttons = info.buttons.iter().filter(|button| !is_numbered(&|output| *output == Output::Press(**button))).map(|button| format!("{button:?}"));
+        let axes = info.axes.iter().filter(|axis| !is_numbered(&|output| matches!(output, Output::Move(of, _) if of == *axis))).map(|axis| format!("{axis:?}"));
+        let missing: Vec<_> = buttons.chain(axes).collect();
+        let (mut axes, mut others) = (Vec::new(), Vec::new());
+        for (_, input) in numbers.iter().filter(|(output, _)| has(output)) {
+            match input {
+                Input::Button(number) => others.push(format!("b{number}")),
+                Input::Hat(hat, direction) => others.push(format!("h{hat}.{direction}")),
+                Input::Axis(number, _) | Input::Flipped(number, _) => axes.push(usize::from(*number)),
+            }
+        }
+        let line = players_of(info.guid, axes, others, &mut dice);
+        let mapping = Mapping::parse(&line).unwrap();
+        // (Half an axis may be a whole one, and a trigger all of one.)
+        Moved { moved: [(); 5].map(|()| Renumbered::new(&info, &mapping)), near: case.triggers as i32 * 4 + 4, line, mapping, missing }
+    }
+
+    fn holds(&mut self, info: &Info, pad: &Pad) -> [Held; 5] {
+        let little = (32767 / 80 + self.near) as f32 / 32767.0;
+        let mut which = 0..;
+        self.moved.each_mut().map(|moved| {
+            let (mut pad, which) = (*pad, which.next().unwrap());
+            for axis in AXES {
+                let (low, middle) = if matches!(axis, Axis::TriggerLeft | Axis::TriggerRight) { (0.0, 0.5) } else { (-1.0, 0.0) };
+                let at = match (which, pad.axis(axis)) {
+                    (1, at) => at - little,
+                    (2, at) => at + little,
+                    (3, at) if (at - middle).abs() <= little => middle,
+                    (4, 1.0) if matches!(axis, Axis::LeftY | Axis::RightY) => -1.0,
+                    (_, at) => at,
+                };
+                pad.set_axis(axis, at.clamp(low, 1.0));
+            }
+            moved.is(info);
+            state(&moved.pad(&pad))
+        })
+    }
+
+    /// Whether SDL's has the same buttons held, and the same axes where one of these has them.
+    fn are(&self, sdl: &Held, ours: &[Held; 5]) -> bool {
+        let buttons = BUTTONS.iter().all(|button| ours.iter().any(|ours| ours.buttons.contains(button) == sdl.buttons.contains(button)));
+        let axes = (0..).zip(AXES).zip(sdl.axes).all(|((number, axis), sdl): ((usize, Axis), i32)| {
+            let ours = ours.each_ref().map(|ours| ours.axes[number]);
+            let (low, high) = (ours.iter().min().unwrap() - self.near, ours.iter().max().unwrap() + self.near);
+            // (A button that is all of a stick's axis is at the low end by SDL's events when it is let go, as it is here.
+            // Asked where the axis is, SDL says in the middle.)
+            let is_button = || self.mapping.binds.iter().any(|bind| matches!(bind, (Output::Move(of, Span::Whole), Input::Button(_)) if *of == axis));
+            // (In the middle, an axis whose halves are for two things is both by SDL when asked. By its events it is the first,
+            // as it is here.)
+            let is_second = || {
+                let binds = &self.mapping.binds;
+                let half = |input: &Input| match input {
+                    Input::Axis(number, part) | Input::Flipped(number, part) if *part != Span::Whole => Some(*number),
+                    _ => None,
+                };
+                let at = binds.iter().position(|(output, input)| matches!(output, Output::Move(of, _) if *of == axis) && half(input).is_some());
+                at.is_some_and(|at| binds[..at].iter().any(|(_, input)| half(input) == half(&binds[at].1)))
+            };
+            (low..=high).contains(&sdl) || (sdl == 0 && ours == [-32767; 5] && is_button()) || (sdl == -32768 && ours[3] == 0 && is_second())
+        });
+        buttons && axes
+    }
 }
 
 /// How long it is between two reports.
@@ -907,19 +1031,22 @@ impl Sent {
     }
 }
 
-/// What differs of one case, and what was compared.
-fn compare(program: &str, case: Case) -> (String, bool) {
+/// What differs of one case, and what was compared. It may have a mapping of a player's `own`, which is any.
+fn compare(program: &str, case: Case, own: bool) -> (String, bool) {
     let mut dice = Dice::NEW;
     let first: Vec<_> = case.hello.clone().into_iter().chain(case.talks.then(|| (case.report)(&mut dice))).collect();
     dice.reports = case.talks.into();
-    let mut oracle = sdl(program, &case, &first);
-    let Case { what, info, script, upright, triggers, report, tidy, again, knows, lengths, settles, leap, .. } = case;
-    let mut bench = Bench::new(info, script, &first);
+    let steam = if case.steams { Steam { gives_its_own: true, behind: Some(steams_file()), ..Steam::default() } } else { Steam::default() };
+    let bench = || Bench::under(steam.clone(), case.info.clone(), case.script.clone(), &first);
+    let mut own = own.then(|| Moved::of(bench(), &case));
+    let mut bench = bench();
     if bench.found.is_none() {
-        return (format!("{what}: no driver"), false);
+        return (format!("{}: no driver", case.what), false);
     }
+    let mut oracle = sdl(program, &case, &first, own.as_ref().map_or("", |own| &own.line));
+    let Case { what, upright, triggers, report, tidy, again, knows, lengths, settles, leap, .. } = case;
 
-    let mut differ = Vec::new();
+    let mut differ: Vec<_> = own.iter().filter(|own| !own.missing.is_empty()).map(|own| format!("  without a number: {}", own.missing.join(", "))).collect();
     let (mut states, mut sents, mut abouts, mut felts) = (0, 0, 0, 0);
     // How many steps SDL has had its gamepad for, and where each axis started if it has hardly moved since.
     let (mut age, mut start) = (0, [Some(0); 6]);
@@ -982,7 +1109,8 @@ fn compare(program: &str, case: Case) -> (String, bool) {
             bench.says(says);
         }
         let (now, gamepad) = catch_up(&mut oracle, &mut bench, &mut passed);
-        let (sdl, ours) = (sdl.flatten(), holds(&mut bench, upright));
+        let (sdl, (pad, ours)) = (sdl.flatten(), holds(&mut bench, upright));
+        let moved = own.as_mut().zip(pad).map(|(own, pad)| own.holds(&is(&bench, upright), &pad));
 
         // (It may have gone and come back at once.)
         let is_new = gamepad != std::mem::replace(&mut which, gamepad.clone());
@@ -994,7 +1122,7 @@ fn compare(program: &str, case: Case) -> (String, bool) {
         let same = match (&sdl, &ours) {
             // SDL leaves out up to three reports once a controller has come. They are there for it all the same.
             // (At rest, an axis it turns around is at -1, and a trigger that isn't there is half pressed.)
-            (Some(held), Some(_)) if left_out <= 3 && held.buttons.is_empty() && held.axes.iter().all(|at| matches!(at, -1 | 0 | 16383)) => {
+            (Some(held), Some(_)) if left_out <= 3 && (moved.is_some() || held.buttons.is_empty() && held.axes.iter().all(|at| matches!(at, -1 | 0 | 16383))) => {
                 start = [None; 6];
                 true
             }
@@ -1017,12 +1145,17 @@ fn compare(program: &str, case: Case) -> (String, bool) {
                         let apart = *clocks.entry(nth).or_insert(theirs - at);
                         sdl.sensor == ours.sensor && near(sdl.felt, ours.felt) && (theirs - at - apart + 2000).rem_euclid(leap) <= 4000
                     });
-                held.buttons == our_held.buttons && axes && felt && held.same_besides(our_held)
+                let same = match &moved {
+                    Some(moved) => own.as_ref().unwrap().are(held, moved),
+                    None => held.buttons == our_held.buttons && axes,
+                };
+                same && felt && held.same_besides(our_held)
             }
             (None, None) => true,
             _ => false,
         };
         if !same {
+            let ours = moved.as_ref().map_or(ours, |moved| Some(moved[0].clone()));
             differ.push(format!("  {round}: {step}\n    SDL  {sdl:?}\n    ours {ours:?}"));
         }
 
@@ -1032,16 +1165,16 @@ fn compare(program: &str, case: Case) -> (String, bool) {
             println!("{what}, {round} at {now}: {step}\n    SDL  {}\n    ours {}", reports.replace(' ', "\n         "), ours.join("\n         "));
         }
         if (was == 0) != (age == 0) || age <= 4 {
-            // It has come or gone: each sets it up as it does. From then on it is the first player's.
+            // It has come or gone: each sets it up as it does. From then on it is the first player's, or whose Steam says.
             if was == 0 && age == 1 {
-                player = Some(0);
+                player = bench.info.player.or(Some(0));
                 bench.asks(Ask::Player(player));
                 bench.wait(settles);
                 clocks.clear();
             }
             // (By now they have seen all there is to know of it.)
             if age == 4 {
-                let (sdl, ours) = (oracle.say("i"), crate::oracle::in_words(&is(&bench, upright)));
+                let (sdl, ours) = (oracle.say("i"), in_words(&own.as_ref().map_or_else(|| is(&bench, upright), |own| own.moved[0].info(is(&bench, upright)))));
                 abouts += 1;
                 let mut pairs = sdl.split('\t').zip(ours.split('\t')).enumerate();
                 if !pairs.all(|(at, (sdl, ours))| sdl == ours || knows.iter().any(|(of, theirs, better)| *of == at && ["*", sdl].contains(theirs) && *better == ours)) {
@@ -1062,29 +1195,40 @@ fn compare(program: &str, case: Case) -> (String, bool) {
             }
         }
     }
-    let how = differ.iter().take(4).map(|step| format!("\n{step}")).collect::<String>();
+    let how = own.iter().filter(|_| !differ.is_empty()).map(|own| format!("  {}", own.line)).chain(differ.iter().take(4).cloned()).map(|step| format!("\n{step}")).collect::<String>();
     let said = format!("{what}: {states} states, {felts} feelings, {sents} reports sent and {abouts} gamepads compared, {} differ{how}", differ.len());
     (said, differ.is_empty())
 }
 
-/// Some can be chosen by what is in their names, or one by its whole name: ANYPAD_CASES="Xbox, Luna".
 #[test]
 #[ignore = "needs SDL: tools/against-sdl/build.sh"]
 fn against_sdl() {
+    compare_all(false);
+}
+
+/// The same controllers, each with a mapping of a player's own. (One half of a pair has none.)
+#[test]
+#[ignore = "needs SDL: tools/against-sdl/build.sh"]
+fn with_players_mappings() {
+    compare_all(true);
+}
+
+/// Some can be chosen by what is in their names, or one by its whole name: ANYPAD_CASES="Xbox, Luna".
+fn compare_all(own: bool) {
     let program = std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program tools/against-sdl/build.sh made");
     let chosen = std::env::var("ANYPAD_CASES").unwrap_or_default();
     let all = [playstation(), playstation_3(), switch(), xbox_one(), gip(), flydigi(), sinput(), valve(), gamecube(), switch_2(), others()];
     let all: Vec<_> = all.into_iter().flatten().collect();
     let is_one = all.iter().any(|case| case.what == chosen);
     let is_chosen = |case: &Case| if is_one { case.what == chosen } else { chosen.split(", ").any(|part| case.what.contains(part)) };
-    let cases: Vec<_> = all.into_iter().filter(is_chosen).map(|case| Mutex::new(Some(case))).collect();
+    let cases: Vec<_> = all.into_iter().filter(is_chosen).filter(|case| !(own && case.upright)).map(|case| Mutex::new(Some(case))).collect();
     let (next, results) = (AtomicUsize::new(0), Mutex::new(BTreeMap::new()));
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
                 while let Some(case) = cases.get(next.load(Ordering::Relaxed)).and(Some(next.fetch_add(1, Ordering::Relaxed))) {
                     if let Some(taken) = cases.get(case).and_then(|case| case.lock().unwrap().take()) {
-                        let result = compare(&program, taken);
+                        let result = compare(&program, taken, own);
                         results.lock().unwrap().insert(case, result);
                     }
                 }
@@ -1093,6 +1237,6 @@ fn against_sdl() {
     });
     let results = results.into_inner().unwrap();
     results.values().for_each(|(said, _)| println!("{said}"));
-    println!("{} of {} controllers match", results.values().filter(|(_, same)| *same).count(), cases.len());
+    println!("{} of {} controllers match{}", results.values().filter(|(_, same)| *same).count(), cases.len(), if own { ", with mappings of a player's own" } else { "" });
     assert!(results.len() == cases.len() && results.values().all(|(_, same)| *same), "a driver differs from SDL's");
 }

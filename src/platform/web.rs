@@ -19,6 +19,7 @@ mod reading;
 
 use super::Backend;
 use crate::gamepad::{Ask, Gamepad};
+use crate::mapping::own::Own;
 use crate::pads::Pads;
 use crate::rumbles::Rumbles;
 use crate::{Error, Event, Id};
@@ -28,6 +29,8 @@ use std::time::Duration;
 use wasm_bindgen::{JsCast as _, JsValue};
 
 pub struct Gamepads {
+    /// The game's own mappings.
+    own: Own,
     os: Option<Os>,
     /// The pads, by index in the browser's list.
     pads: Pads<u32>,
@@ -37,17 +40,17 @@ pub struct Gamepads {
 }
 
 /// Start reading gamepads.
-pub fn open() -> Result<Gamepads, Error> {
+pub fn open(mappings: &str) -> Result<Gamepads, Error> {
     let navigator = navigator().ok_or_else(|| Error("there is no window here to read gamepads through".into()))?;
     let os = navigator.user_agent().ok().and_then(|agent| Os::of(&agent));
-    Ok(Gamepads { os, pads: Pads::default(), readings: HashMap::new(), rumbles: Rumbles::default() })
+    Ok(Gamepads { own: Own::here(mappings, None), os, pads: Pads::default(), readings: HashMap::new(), rumbles: Rumbles::default() })
 }
 
 impl Backend for Gamepads {
     fn poll(&mut self) -> Vec<Event> {
         let Some(Ok(list)) = navigator().map(|n| n.get_gamepads()) else { return Vec::new() };
         let pads = there(&list);
-        let Gamepads { os, pads: known, readings, rumbles } = self;
+        let Gamepads { own, os, pads: known, readings, rumbles } = self;
         let is_there = |index: &u32| pads.iter().any(|pad| pad.index() == *index);
         known.retain(is_there);
         for (gone, _) in readings.extract_if(|index, _| !is_there(index)) {
@@ -58,7 +61,7 @@ impl Backend for Gamepads {
             let reading = readings.entry(pad.index()).or_insert_with(|| {
                 let standard = pad.mapping() == web_sys::GamepadMappingType::Standard;
                 let told = Told { id: pad.id(), standard, rumble: actuator(pad).is_some(), trigger_rumble: has_effect(pad, "trigger-rumble") };
-                let (reading, info) = Reading::new(&told, *os, &About::of(&told, *os), &[], &held);
+                let (reading, info) = Reading::new(&told, *os, &About::of(&told, *os), own, &held);
                 known.connect(&pad.index(), info);
                 reading
             });

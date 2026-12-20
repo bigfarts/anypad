@@ -80,7 +80,7 @@ fn eight_bit_do(controller: &mut Controller, model: Model) -> Result<(), Gone> {
     let info = controller.info();
     let info = if let Some(name) = pad.model.name { info.named(name) } else { info };
     let more: Vec<Button> = [pad.model.back, pad.model.top].concat().into_iter().map(|(_, button)| button).collect();
-    let labels = if pad.model.round == LETTERS { Labels::Nintendo } else { info.labels };
+    let labels = if pad.model.round == LETTERS { Some(Labels::Nintendo) } else { info.labels };
     let mut info = Info { labels, serial: serial.or(info.serial.clone()), rumble: pad.rumble, trigger_rumble: pad.trigger_rumble, ..info.with(&more) };
     if pad.senses {
         let [bluetooth, usb, stamped] = pad.model.rates;

@@ -94,6 +94,12 @@ impl Pad {
         self.battery = battery;
     }
 
+    /// This one's buttons and axes, with another's battery and the fingers on its touchpads.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub fn besides(self, other: &Pad) -> Pad {
+        Pad { fingers: other.fingers, battery: other.battery, ..self }
+    }
+
     /// What two halves hold together, each having nothing in the other's places. (The battery is the emptier one.)
     #[cfg_attr(not(desktop), allow(dead_code))]
     pub fn join(&self, other: &Pad) -> Pad {

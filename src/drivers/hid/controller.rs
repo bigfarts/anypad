@@ -5,6 +5,7 @@
 use super::{DRIVERS, Half, Listed, SETTLES};
 use crate::devices::PadType;
 use crate::drivers::reader::{Asked, Bell, Changed, Line, News, Reader};
+use crate::drivers::steam::{Front, slot_by_name};
 use crate::gamepad::{Ask, Info, Sensed, Sensor};
 use crate::pads::Pad;
 use std::io;
@@ -56,6 +57,9 @@ pub(super) struct Controller<'a> {
     pub wakes: Option<Instant>,
     /// Whether somebody wants to know what its sensors feel.
     senses: bool,
+    /// What is behind it if it is one of Steam's own, which has just this one, and what it is itself.
+    front: Front,
+    itself: Option<Info>,
 }
 
 /// What a controller said: what it holds now, and what its sensors felt since the last.
@@ -103,8 +107,17 @@ pub const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
 pub(super) const EVER: Duration = Duration::MAX;
 
 impl<'a> Controller<'a> {
-    fn new(listed: Listed, pad_type: PadType, device: &'a mut dyn Device, line: &'a Line) -> Controller<'a> {
-        Controller { listed, pad_type, device, line, found: false, asked: Asked::default(), until: None, wakes: None, senses: false }
+    fn new(listed: Listed, pad_type: PadType, device: &'a mut dyn Device, line: &'a Line, front: Front) -> Controller<'a> {
+        let now = device.now();
+        let mut controller = Controller { listed, pad_type, device, line, found: false, asked: Asked::default(), until: None, wakes: None, senses: false, front, itself: None };
+        controller.looks_behind(now);
+        controller
+    }
+
+    /// Look what is behind it if it is one of Steam's own, which are HID devices on macOS. Whether that is new.
+    fn looks_behind(&mut self, now: Instant) -> bool {
+        let Listed { id, version, product, .. } = &self.listed;
+        self.front.look(now, || slot_by_name(*id, product).filter(|_| cfg!(target_os = "macos") && *version == 0))
     }
 
     /// Wait for a report that says something wanted, for so long at most. The others are left.
@@ -145,12 +158,17 @@ impl<'a> Controller<'a> {
                 self.wakes = None;
                 return Ok(Heard::Time);
             }
+            if self.looks_behind(now)
+                && let Some(itself) = &self.itself
+            {
+                self.line.tell(0, News::Is(self.front.info(itself, None).into()));
+            }
             let until = *self.until.get_or_insert_with(|| now.checked_add(quiet).unwrap_or(now + LONGEST));
             if now >= until {
                 self.until = None;
                 return Ok(Heard::Nothing);
             }
-            let next = [self.asked.due(), self.wakes].into_iter().flatten().fold(until, Instant::min);
+            let next = [self.asked.due(), self.wakes, self.front.due()].into_iter().flatten().fold(until, Instant::min);
             if let Some(report) = self.device.read(next.saturating_duration_since(now)).map_err(|_| Gone)?
                 && let Some(said) = said(&report, self.device.now())
             {
@@ -218,8 +236,16 @@ impl<'a> Controller<'a> {
     /// One of several on the same device.
     pub fn found_in(&mut self, which: u8, info: Info, half: Option<Half>) {
         self.found = true;
+        let info = self.told(info);
         let serial = plain(info.serial.as_deref().unwrap_or_default());
         self.line.tell(which, News::Found { info: info.into(), bluetooth: self.listed.bluetooth, serial, half });
+    }
+
+    /// What a game is told that it is.
+    fn told(&mut self, info: Info) -> Info {
+        let told = self.front.info(&info, None);
+        self.itself = Some(info);
+        told
     }
 
     /// More is known of what it is now.
@@ -229,6 +255,7 @@ impl<'a> Controller<'a> {
 
     /// Or of what one of several is.
     pub fn is_in(&mut self, which: u8, info: Info) {
+        let info = self.told(info);
         self.line.tell(which, News::Is(info.into()));
     }
 
@@ -238,7 +265,7 @@ impl<'a> Controller<'a> {
 
     /// What one of several holds.
     pub fn holds_in(&mut self, which: u8, pad: Pad) {
-        self.line.tell(which, News::Holds(pad));
+        self.line.tell(which, News::Holds(self.front.pad(pad)));
     }
 
     /// What it said. What its sensors felt is left if nobody wants to know.
@@ -295,7 +322,7 @@ impl Reader {
         if !may_be && otherwise.is_none() {
             return;
         }
-        let line = self.line();
+        let (line, front) = (self.line(), Front::of(&self.steam));
         if may_be {
             line.tell(0, News::Tried { id: info.id, pad_type });
         }
@@ -308,7 +335,7 @@ impl Reader {
             match open() {
                 Ok(mut device) => {
                     line.ring_with(device.bell());
-                    if !Controller::new(info, pad_type, &mut device, &line).run()
+                    if !Controller::new(info, pad_type, &mut device, &line, front).run()
                         && let Some(otherwise) = otherwise
                     {
                         otherwise(device, &line);
@@ -332,7 +359,7 @@ pub(super) mod bench {
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     /// What the controller says when it is asked.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     pub struct Script {
         pub features: HashMap<u8, Vec<u8>>,
         /// What it answers an output report with that starts with this, in hexadecimal. Dots are any digits.
@@ -460,15 +487,21 @@ pub(super) mod bench {
         /// Attach a controller that has sent these reports by the time it is opened, and wait till it is found, or
         /// till it is left.
         pub fn new(info: Listed, script: Script, first: &[Vec<u8>]) -> Bench {
+            Bench::under(Steam::default(), info, script, first)
+        }
+
+        /// The same, with what Steam says.
+        pub fn under(steam: Steam, info: Listed, script: Script, first: &[Vec<u8>]) -> Bench {
             let ((steps, to_do), (doing, done), (written, writes)) = (channel(), channel(), channel());
-            let (reader, told, wanting) = Reader::new(Steam::default());
+            let front = Front::of(&steam);
+            let (reader, told, wanting) = Reader::new(steam, Arc::default());
             let (now, reports, line) = (Instant::now(), first.to_vec().into(), reader.line());
             let (pad_type, ring) = (info.pad_type(), steps.clone());
             let bell: Bell = Arc::new(move || drop(ring.send(Step::Rings)));
             std::thread::spawn(move || {
                 let mut device = Scripted { script, reports, written, now, till: now, steps: to_do, bell, done: doing };
                 line.ring_with(device.bell());
-                Controller::new(info, pad_type, &mut device, &line).run();
+                Controller::new(info, pad_type, &mut device, &line, front).run();
                 // (Whoever waits for it is told that it is gone first.)
                 drop(line);
             });
@@ -494,6 +527,8 @@ pub(super) mod bench {
             for sent in self.told.take() {
                 let pad = &mut self.pads[usize::from(sent.key.1)];
                 match sent.news {
+                    // (Of several, this is of the first.)
+                    News::Found { .. } | News::Is(_) if sent.key.1 != 0 => {}
                     News::Found { info, serial, half, .. } => (self.info, self.found) = (*info, Some((serial, half))),
                     News::Holds(held) => *pad = Some(held),
                     News::Away => *pad = None,
@@ -593,7 +628,7 @@ mod tests {
     /// A device may be found after nobody wants any more. It isn't opened, which would start it.
     #[test]
     fn nothing_is_opened_that_is_not_wanted() {
-        let (reader, _, wanting) = Reader::new(Steam::default());
+        let (reader, _, wanting) = Reader::new(Steam::default(), Arc::default());
         let (opens, opened) = channel();
         drop(wanting);
         reader.attach(Listed { id: STADIA, ..Listed::default() }, move || {
@@ -606,7 +641,7 @@ mod tests {
     /// What no driver is for is the system's to read, on the same thread. One that may be a driver's is tried first.
     #[test]
     fn a_device_of_no_driver_is_the_systems() {
-        let (reader, told, _wanting) = Reader::new(Steam::default());
+        let (reader, told, _wanting) = Reader::new(Steam::default(), Arc::default());
         let (reads, read) = channel();
         for id in [(0x1234, 0x5678), (VENDOR_SONY, 0x7fff)] {
             let reads = reads.clone();
@@ -624,7 +659,7 @@ mod tests {
     /// A thread ends soon after nobody wants it, though its controller stays and says nothing.
     #[test]
     fn a_thread_ends_when_it_is_not_wanted() {
-        let (reader, told, wanting) = Reader::new(Steam::default());
+        let (reader, told, wanting) = Reader::new(Steam::default(), Arc::default());
         let wait = |wanted: fn(&News) -> bool| while !told.take().iter().any(|sent| wanted(&sent.news)) {
             std::thread::sleep(Duration::from_millis(1));
         };

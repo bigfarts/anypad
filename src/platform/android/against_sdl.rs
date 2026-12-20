@@ -7,8 +7,10 @@ use super::reading::{Device, KEYS, Range, Reading, number, sensor};
 use crate::devices::ids::*;
 use crate::devices::lists;
 use crate::mapping::Mapping;
+use crate::mapping::own::Own;
 use crate::gamepad::Sensed;
-use crate::oracle::{Dice, Differ, Oracle, in_words, near, needs, state};
+use crate::oracle::{Dice, Differ, Oracle, in_words, near, needs, players, state};
+use std::collections::HashSet;
 use std::time::Duration;
 
 const JOYSTICK: i32 = 0x0100_0010;
@@ -85,6 +87,12 @@ fn with_more(device: &Device, dice: &mut Dice) -> Device {
     Device { motors: dice.below(4), light: dice.below(2) == 0, sensors, ..device.clone() }
 }
 
+/// How many axes a joystick of it has.
+fn axes(device: &Device) -> usize {
+    let is_axis = |range: &&Range| range.source & 0x10 != 0 && !matches!(range.axis, 15 | 16);
+    device.ranges.iter().filter(is_axis).map(|range| range.axis).collect::<HashSet<_>>().len()
+}
+
 fn line(device: &Device, version: i32) -> String {
     let Device { name, descriptor, id, sources, has, ranges, .. } = device;
     let join = |all: Vec<String>| all.join(" ");
@@ -97,7 +105,7 @@ fn line(device: &Device, version: i32) -> String {
 #[test]
 #[ignore = "it needs SDL built to be asked: tools/against-sdl"]
 fn gamepads() {
-    let (mut oracle, mut dice) = (Oracle::given(), Dice::NEW);
+    let (mut main, mut dice) = (Oracle::given(), Dice::NEW);
     let known: Vec<_> = ANDROID.iter().chain(ANDROID_TO_28).map(|mapping| of_mapping(mapping, &mut dice)).collect();
     let others: Vec<_> = (0..3000).map(|_| at_random(&mut dice)).collect();
     for (what, devices) in [("of a mapping", known), ("at random", others)] {
@@ -106,15 +114,21 @@ fn gamepads() {
         for device in &devices {
             differ.devices += 1;
             let version = dice.one(&[28, 30, 31, 35]);
-            assert!(oracle.ask("gone").is_none());
             let mut device = with_more(device, &mut dice);
+            // Some have a mapping of their player's own.
+            let is_own = differ.devices % 100 == 50;
+            let guid = Reading::of(&device, version, &Own::default()).filter(|_| is_own).map(|(_, info)| info.guid);
+            let own = guid.map(|guid| players(guid, [axes(&device), 15, 0], &mut dice)).unwrap_or_default();
+            let mut its = guid.map(|_| Oracle::with(&own));
+            let oracle = its.as_mut().unwrap_or(&mut main);
+            assert!(oracle.ask("gone").is_none());
             let there = oracle.ask(&line(&device, version));
             // (What it has besides is what the app's part says, as it is on a phone.)
             let has = numbers(&oracle.say("ours\thas"));
             (device.motors, device.light) = (has[0] as usize, has[1] != 0);
             device.sensors = [1, 4].into_iter().zip(&has[2..]).filter(|(_, has)| **has != 0).filter_map(|(kind, _)| sensor(kind)).collect();
             let device = &device;
-            let reading = Reading::of(device, version, &[]);
+            let reading = Reading::of(device, version, &Own::here(&own, Some(version)));
             let ours = reading.as_ref().map(|(reading, _)| state(&reading.pad()));
             if !differ.same(|| format!("{device:?} on {version}"), there, ours) {
                 continue;
@@ -126,7 +140,7 @@ fn gamepads() {
             let mut says: Vec<&str> = says.split('\t').collect();
             says[4] = "0";
             assert_eq!(says.join("\t"), in_words(&info), "{device:?}");
-            asks += same_asks(&mut oracle, &reading, device, &mut dice);
+            asks += same_asks(oracle, &reading, device, &mut dice);
             for step in 0..30 {
                 let (what, sdl) = if dice.below(2) == 0 {
                     // (One of its keys, one of the left Joy-Con's d-pad, or one that is no gamepad's.)

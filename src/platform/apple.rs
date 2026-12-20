@@ -10,6 +10,7 @@ use crate::mapping::guid::{Guid, bus, crc16};
 use crate::devices::ids::*;
 use crate::mapping::{Input, Mapping, Output, Span};
 use crate::mapping::numbered::{HIGH, Numbered};
+use crate::mapping::own::Own;
 use crate::gamepad::{Ask, Battery, Finger, GRAVITY, Info, Light, Power, Sensed, Sensor, SensorInfo};
 use crate::pads::Pad;
 use crate::{Axis, Button};
@@ -43,7 +44,7 @@ pub struct Reading {
 impl Reading {
     /// One the framework has just listed, if it is a gamepad, and how it is laid out. Its player's `own` mappings come
     /// first.
-    pub fn of(controller: &Retained<GCController>, own: &[Mapping]) -> Option<(Reading, Layout)> {
+    pub fn of(controller: &Retained<GCController>, own: &Own) -> Option<(Reading, Layout)> {
         // SAFETY: properties the framework declares so, of a controller it listed, on the main thread.
         unsafe {
             if available!(macos = 11.3, ios = 14.5) && !GCController::shouldMonitorBackgroundEvents() {
@@ -265,7 +266,7 @@ impl Model {
 }
 
 impl Layout {
-    pub fn of(name: Option<&str>, category: Option<&str>, elements: &[(&str, Element)], own: &[Mapping]) -> Option<Layout> {
+    pub fn of(name: Option<&str>, category: Option<&str>, elements: &[(&str, Element)], own: &Own) -> Option<Layout> {
         let model = Model::of(category.unwrap_or_default());
         let name = name.or(category).unwrap_or("MFi Gamepad");
         // (Steam's own are read as joysticks.)
@@ -299,7 +300,7 @@ impl Layout {
         let said = devices::full_name((0, 0), "", name);
         let has = axes.iter().chain(&buttons).fold(crc16(0, said.as_bytes()), |crc, element| crc16(crc, element.as_bytes()));
         let guid = Guid::new(bus::BLUETOOTH, (id.0, id.1, has), None, Some(name), b'm', 4);
-        let mapping = Mapping::find(own.iter().chain(GAME_CONTROLLER), guid).cloned().unwrap_or_else(|| mapping(guid, model, category, &axes, &buttons));
+        let mapping = own.find(GAME_CONTROLLER, guid).cloned().unwrap_or_else(|| mapping(guid, model, category, &axes, &buttons));
         Some(Layout { axes, buttons, id, guid, mapping, model, name: said })
     }
 

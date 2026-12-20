@@ -104,6 +104,6 @@ __declspec(dllexport) void made_up(const char *line)
         slots[slot].battery.BatteryType = n[0];
         slots[slot].battery.BatteryLevel = n[1];
     } else if (sscanf(line, "away %u", &slot) == 1) {
-        slots[slot].there = FALSE;
+        memset(&slots[slot], 0, sizeof(slots[slot]));
     }
 }

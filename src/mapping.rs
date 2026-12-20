@@ -1,11 +1,12 @@
 //! How a device with no driver of its own is laid out: which of its numbered buttons, axes and hats is which of a
 //! gamepad's.
 //!
-//! Each system's module has the ones known for it. One can come as a line of text too, which is how Steam gives a game
-//! its players' own: the device's [`Guid`], a name, and what gives what (`a:b0,dpup:h0.1,leftx:a0,`).
+//! Each system's module has the ones known for it. One can come as a line of text too, which is how a game and Steam give
+//! those of their own ([`own`]): the device's [`Guid`], a name, and what gives what (`a:b0,dpup:h0.1,leftx:a0,`).
 
 pub mod guid;
 pub mod numbered;
+pub mod own;
 
 use crate::devices::{PadType, lists};
 use crate::gamepad::Labels;
@@ -99,14 +100,16 @@ impl Mapping {
         let info = id.info();
         const GAMECUBES: [Button; 4] = [Button::South, Button::West, Button::East, Button::North];
         // (A GameCube controller's is by its labels unless it is said.)
-        let gamecubes = !line.split(',').any(|field| field.starts_with("hint:")) && lists::GAMECUBE.contains(&(info.vendor, info.product));
-        let (mut crc, mut binds, mut swapped) = ((info.crc != 0).then_some(info.crc), Vec::new(), gamecubes.then_some(GAMECUBES));
-        let (mut pad_type, mut face, mut hinted) = (None, None, gamecubes.then_some(Labels::GameCube));
+        let says = |labels| line.contains(labels);
+        let gamecubes = !says("USE_GAMECUBE_LABELS") && lists::GAMECUBE.contains(&(info.vendor, info.product));
+        let (mut crc, mut binds, mut swapped) = ((info.crc != 0).then_some(info.crc), Vec::new(), Vec::new());
+        let (mut pad_type, mut face) = (None, None);
+        let hinted = match () {
+            _ if gamecubes || says("USE_GAMECUBE_LABELS") => Some(Labels::GameCube),
+            _ if says("USE_BUTTON_LABELS") => Some(Labels::Nintendo),
+            _ => None,
+        };
         for (what, value) in line.split(',').filter_map(|field| field.split_once(':')) {
-            if what == "hint" {
-                let labels = [("GAMECUBE_LABELS", Labels::GameCube), ("BUTTON_LABELS", Labels::Nintendo)];
-                hinted = hinted.or(labels.into_iter().find(|(of, _)| value.contains(of)).map(|(_, labels)| labels));
-            }
             match (what, value) {
                 ("crc", crc16) => crc = crc.or(u16::from_str_radix(crc16, 16).ok()),
                 ("type", name) => pad_type = PadType::parse(name),
@@ -115,12 +118,13 @@ impl Mapping {
                 ("face", "bayx") => face = Some(Labels::Nintendo),
                 ("face", "sony") => face = Some(Labels::PlayStation),
                 // (With a `!` before them these say the mapping is by place already.)
-                ("hint", "SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1") => swapped = Some([Button::East, Button::South, Button::North, Button::West]),
-                ("hint", "SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1") => swapped = Some(GAMECUBES),
+                ("hint", "SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1") => swapped.push([Button::East, Button::South, Button::North, Button::West]),
+                ("hint", "SDL_GAMECONTROLLER_USE_GAMECUBE_LABELS:=1") => swapped.push(GAMECUBES),
                 _ => binds.extend(Output::parse(what).zip(Input::parse(value))),
             }
         }
-        if let Some(swapped) = swapped {
+        swapped.extend(gamecubes.then_some(GAMECUBES));
+        for swapped in swapped {
             for (output, _) in &mut binds {
                 if let Output::Press(button) = output
                     && let Some(face) = [Button::South, Button::East, Button::West, Button::North].iter().position(|b| b == button)
@@ -131,6 +135,11 @@ impl Mapping {
         }
         let name = (name != "*").then(|| name.to_string().into());
         Some(Mapping { name, id: id.with_crc(0), crc, pad_type, labels: face.or(hinted), binds: binds.into() })
+    }
+
+    /// Whether another is for the same devices.
+    pub fn is_for_the_same(&self, other: &Mapping) -> bool {
+        (self.id, self.crc) == (other.id, other.crc)
     }
 
     /// The mapping for a device, whose id has its name's CRC in it. One for its own version goes before one for

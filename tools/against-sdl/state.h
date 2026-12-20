@@ -53,8 +53,8 @@ static void print_state(SDL_Gamepad *pad)
 }
 
 /* With a tab between each: its name, type, vendor, product, version, firmware, id and serial number; how it is
- * connected; what it can do; each touchpad's fingers; each sensor with its rate; its buttons' and its axes' bits; and
- * what is on its first four buttons. */
+ * connected; what it can do; each touchpad's fingers; each sensor with its rate; its buttons' and its axes' bits;
+ * what is on its first four buttons; what Steam knows it by; and which player's it is. */
 static void print_about(SDL_Gamepad *pad)
 {
     static const struct { SDL_SensorType type; } sensors[] = {
@@ -101,7 +101,7 @@ static void print_about(SDL_Gamepad *pad)
     for (int button = SDL_GAMEPAD_BUTTON_SOUTH; button <= SDL_GAMEPAD_BUTTON_NORTH; ++button) {
         printf("%d ", (int)SDL_GetGamepadButtonLabel(pad, (SDL_GamepadButton)button));
     }
-    putchar('\n');
+    printf("\t%llx\t%d\n", (unsigned long long)SDL_GetGamepadSteamHandle(pad), SDL_GetGamepadPlayerIndex(pad));
     fflush(stdout);
 }
 

@@ -31,11 +31,12 @@ pub use controller::LONGEST;
 pub use controller::Otherwise;
 #[cfg(target_os = "linux")]
 pub use descriptor::usages;
+pub use sinput::numbers as sinputs_numbers;
 pub use switch::Half;
 
 use crate::devices::{self, PadType, UsbId};
 use crate::devices::ids::*;
-use crate::gamepad::{Connection, GRAVITY, Info, Labels};
+use crate::gamepad::{Connection, GRAVITY, Info};
 use crate::mapping::guid::{Guid, bus};
 use crate::pads::{AXES, Pad};
 use crate::{Axis, Button};
@@ -132,7 +133,6 @@ impl Listed {
                 South, East, West, North, Back, Start, Guide, LeftStick, RightStick, LeftShoulder, RightShoulder, DPadUp, DPadDown, DPadLeft, DPadRight,
             ],
             axes: AXES.to_vec(),
-            labels: Labels::of(pad_type),
             name,
             ..Info::default()
         }

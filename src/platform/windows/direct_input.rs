@@ -63,7 +63,7 @@ fn mapping(reader: &Reader, info: &Listed) -> Option<(Guid, Mapping)> {
     }
     let bus = if id.0 != 0 && id.1 != 0 { bus::USB } else { bus::BLUETOOTH };
     let guid = Guid::new(bus, (id.0, id.1, 0), Some(&info.maker), Some(&info.product), 0, 0);
-    Some((guid, Mapping::find(reader.steam.mappings.iter().chain(DIRECT_INPUT), guid)?.clone()))
+    Some((guid, reader.own.find(DIRECT_INPUT, guid).or(reader.own.any())?.clone()))
 }
 
 /// Read it till it is gone, or not wanted.
@@ -422,13 +422,17 @@ pub(super) struct Asked(Joystick, Numbered, Info);
 
 #[cfg(test)]
 impl Asked {
-    pub fn of(info: &Listed, path: &HSTRING) -> Option<Asked> {
-        let (guid, mapping) = mapping(&Reader::new(Steam::default()).0, info)?;
+    pub fn of(info: &Listed, path: &HSTRING, own: crate::mapping::own::Own) -> Option<Asked> {
+        let (guid, mapping) = mapping(&Reader::new(Steam::default(), own.into()).0, info)?;
         let joystick = Joystick::at(path).unwrap()?;
         let mut numbered = joystick.numbered(info.id, &mapping);
         joystick.acquire().unwrap();
         joystick.hold(&mut numbered).unwrap();
         Some(Asked(joystick, numbered, Info::mapped(&info.name(), guid, &mapping)))
+    }
+
+    pub fn counts(&self) -> [usize; 3] {
+        self.0.inputs.counts()
     }
 
     pub fn rests_in_the_middle(&self, id: UsbId) -> bool {

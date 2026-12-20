@@ -7,7 +7,8 @@ use crate::devices::{self, UsbId};
 use crate::gamepad::{Ask, Info};
 use crate::mapping::guid::{self, Guid, bus};
 use crate::mapping::numbered::{LOW, Numbered};
-use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
+use crate::mapping::own::Own;
+use crate::mapping::{DOWN, LEFT, RIGHT, UP};
 use crate::pads::Pad;
 
 /// What the browser runs on, by its `userAgent`, in the order SDL looks for them.
@@ -156,7 +157,7 @@ pub struct Effect {
 
 impl Reading {
     /// One that has just come, and what it is.
-    pub fn new(told: &Told, os: Option<Os>, about: &About, own: &[Mapping], held: &Held) -> (Reading, Info) {
+    pub fn new(told: &Told, os: Option<Os>, about: &About, own: &Own, held: &Held) -> (Reading, Info) {
         let (buttons, axes) = (held.buttons.len(), held.axes.len());
         let hat = match told.standard {
             true if buttons >= 16 => Hat::Buttons,
@@ -167,7 +168,7 @@ impl Reading {
         let counts = [if triggers { 6 } else { axes }, if laid_out { buttons - 6 } else { buttons }, usize::from(hat != Hat::None)];
         // (The browser says where all of these are, so one that is held already counts.)
         let rests: &[i32] = if laid_out { &[0, 0, 0, 0, LOW, LOW] } else { &[] };
-        let mapping = Mapping::find(own.iter(), about.guid).unwrap_or(&STANDARD[0]);
+        let mapping = own.find(&[], about.guid).or(own.any()).unwrap_or(&STANDARD[0]);
         let mut info = Info::mapped(&about.name, about.guid, mapping);
         // (SDL says every gamepad it has no mapping for is a "Standard Gamepad".)
         if std::ptr::eq(mapping, &STANDARD[0]) {
@@ -248,7 +249,7 @@ mod tests {
     fn what_is_held_as_it_comes_counts() {
         let (told, mut held) = standard();
         (held.buttons[0], held.buttons[6], held.buttons[12], held.axes[0]) = ((true, 1.0), (true, 1.0), (true, 1.0), -1.0);
-        let pad = Reading::new(&told, None, &About::of(&told, None), &[], &held).0.read(&held);
+        let pad = Reading::new(&told, None, &About::of(&told, None), &Own::default(), &held).0.read(&held);
         assert!(pad.held(Button::South) && pad.held(Button::DPadUp) && !pad.held(Button::Back));
         assert_eq!((pad.axis(Axis::LeftX), pad.axis(Axis::TriggerLeft)), (-1.0, 1.0));
     }

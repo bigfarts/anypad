@@ -136,7 +136,12 @@ pub struct Info {
     pub light: Light,
     /// Whether it shows which player's it is.
     pub player_light: bool,
-    pub(crate) labels: Labels,
+    /// What Steam's own interface knows it by, if it is one of Steam's that stand in front of a controller.
+    pub steam_handle: Option<u64>,
+    /// Which labels it has, if its type doesn't say that.
+    pub(crate) labels: Option<Labels>,
+    /// Whether it is one of Steam's own, and Steam says what is behind it.
+    pub(crate) is_steams: bool,
     /// Which player's its system or its adapter has it for, from 0, if any does.
     pub(crate) player: Option<u8>,
 }
@@ -156,7 +161,7 @@ impl Info {
             guid,
             buttons: BUTTONS.into_iter().filter(|button| has(&|output| *output == Output::Press(*button))).collect(),
             axes: AXES.into_iter().filter(|axis| has(&|output| matches!(output, Output::Move(moved, _) if moved == axis))).collect(),
-            labels: mapping.labels.unwrap_or_else(|| Labels::of(pad_type)),
+            labels: mapping.labels.or_else(|| mapping.pad_type.map(Labels::of)),
             ..Info::default()
         }
     }
@@ -175,7 +180,7 @@ impl Info {
     #[cfg_attr(not(desktop), allow(dead_code))]
     pub(crate) fn typed(mut self, pad_type: PadType) -> Info {
         if self.pad_type == PadType::Standard {
-            (self.pad_type, self.labels) = (pad_type, Labels::of(pad_type));
+            self.pad_type = pad_type;
         }
         self
     }
@@ -198,7 +203,7 @@ impl Info {
     /// See [`Gamepad::label`].
     pub fn label(&self, button: Button) -> Option<Label> {
         use Label::*;
-        let labels = match self.labels {
+        let labels = match self.labels.unwrap_or_else(|| Labels::of(self.pad_type)) {
             Labels::Xbox => [A, B, X, Y],
             Labels::Nintendo => [B, A, Y, X],
             Labels::GameCube => [A, X, B, Y],
@@ -308,9 +313,8 @@ pub enum Label {
 }
 
 /// Which labels the four buttons have.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Labels {
-    #[default]
     Xbox,
     Nintendo,
     GameCube,

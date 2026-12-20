@@ -3,7 +3,8 @@
 
 use super::reading::{About, Held, Os, Reading, Told};
 use crate::gamepad::Ask;
-use crate::oracle::{self, Dice, Differ, Oracle, in_words, state};
+use crate::mapping::own::Own;
+use crate::oracle::{self, Dice, Differ, Oracle, in_words, players, state};
 use std::time::Duration;
 
 const AGENTS: [&str; 7] = [
@@ -54,8 +55,8 @@ fn somewhere(dice: &mut Dice, low: f64) -> f64 {
 #[test]
 #[ignore = "it needs SDL built to be asked: tools/against-sdl"]
 fn gamepads() {
-    let (mut oracle, mut dice, mut differ) = (Oracle::given(), Dice::NEW, Differ::new("of a page's"));
-    let mut effects_played = 0;
+    let (mut main, mut dice, mut differ) = (Oracle::given(), Dice::NEW, Differ::new("of a page's"));
+    let mut all_played = 0;
     for number in 0..3000 {
         let agent = dice.one(&AGENTS);
         let effects = dice.one(&["-", "dual-rumble", "dual-rumble trigger-rumble"]);
@@ -68,10 +69,19 @@ fn gamepads() {
         let is_hat = |axis: usize| axis == 9 && axes >= 10 && !told.standard && os == Some(Os::Windows);
         let mut held = Held { buttons: vec![(false, 0.0); buttons], axes: vec![0.0; axes] };
 
+        // Some have a mapping of their player's own. (What its joystick's name is doesn't change by that.)
+        let mut own = String::new();
+        if number % 100 == 99 {
+            own = players(About::of(&told, os).guid, [axes, buttons.saturating_sub(6), 0], &mut dice).replacen(",Mine,", ",*,", 1).replacen(",My Pad,", ",*,", 1);
+        }
+        let mut its = (!own.is_empty()).then(|| Oracle::with(&own));
+        let oracle = its.as_mut().unwrap_or(&mut main);
+        // (Each program counts its own.)
+        let effects_played = if own.is_empty() { &mut all_played } else { &mut 0 };
         let there = oracle.ask(&format!("pad\t{agent}\t{}\t{mapping}\t{effects}\t{axes}\t{buttons}", told.id));
         assert!(there.is_some(), "every one is a gamepad");
         (differ.devices, differ.there) = (differ.devices + 1, differ.there + 1);
-        let (mut reading, info) = Reading::new(&told, os, &About::of(&told, os), &[], &held);
+        let (mut reading, info) = Reading::new(&told, os, &About::of(&told, os), &Own::here(&own, None), &held);
         // (SDL says every gamepad it has no mapping for is a "Standard Gamepad", but for what its joystick's name is.)
         assert_eq!(oracle.about(), oracle::About::of(&info), "{told:?} in {agent}");
         let but_for_the_name = |says: &str| says.split_once('\t').unwrap().1.to_string();
@@ -85,7 +95,7 @@ fn gamepads() {
             let ask = [Ask::Rumble, Ask::RumbleTriggers][triggers](strengths, Duration::from_mins(1));
             let can = [told.rumble, told.trigger_rumble][triggers];
             if can && std::mem::replace(&mut shakes[triggers], strengths) != strengths {
-                effects_played += 1;
+                *effects_played += 1;
                 let how = reading.shake(&ask).unwrap();
                 let (weak, strong, left, right) = (how.weak, how.strong, how.left, how.right);
                 let played = oracle.say("did");
@@ -121,5 +131,5 @@ fn gamepads() {
         assert!(oracle.ask("gone").is_none());
     }
     differ.done();
-    println!("  and {effects_played} effects played");
+    println!("  and {all_played} effects played");
 }

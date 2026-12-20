@@ -10,12 +10,17 @@ use crate::drivers::hid::Listed;
 use crate::devices::ids::*;
 use crate::mapping::Mapping;
 use crate::gamepad::Info;
-use crate::oracle::{Dice, Differ, Oracle, in_words, named, needs, state};
+use crate::mapping::own::Own;
+use crate::oracle::{Dice, Differ, Oracle, in_words, named, needs, players, state, steams_file};
 use crate::drivers::reader::{News, Reader, Told};
 use crate::drivers::steam::Steam;
 use crate::pads::Pad;
 use crate::{Axis, Button, EventKind};
+use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char};
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::core::{HSTRING, s};
@@ -124,11 +129,28 @@ fn compare(what: &'static str, devices: impl Iterator<Item = Made>, dice: &mut D
             }
         }
         let is_left = devices::ignored(System::Windows, made.info.id, &made.info.product) || steam.keeps(System::Windows, made.info.id, 0);
+        let own = RefCell::new(String::new());
         let ours = |made: &Made| {
             made_up(&made.line());
-            (!is_left).then(|| direct_input::Asked::of(&made.info, &HSTRING::from(PATH.to_ascii_uppercase()))).flatten()
+            (!is_left).then(|| direct_input::Asked::of(&made.info, &HSTRING::from(PATH.to_ascii_uppercase()), Own::here(&own.borrow(), None))).flatten()
         };
         let mut reads = ours(&made);
+        // Some have a mapping of their player's own, and some of those are for any device.
+        let mut its = None;
+        if differ.devices % 16 == 0
+            && let Some(read) = &reads
+        {
+            let line = players(read.info().guid, read.counts(), dice);
+            if differ.devices % 48 == 0 {
+                made.info.id = (0x1234, 0x4321);
+                own.replace(format!("default{}", &line[32..]));
+            } else {
+                own.replace(line);
+            }
+            its = Some(Oracle::with(&own.borrow()));
+            reads = ours(&made);
+        }
+        let oracle = its.as_mut().unwrap_or(&mut oracle);
         // (Sticks known to rest in the middle do. SDL doesn't say if they are elsewhere at first.)
         if reads.as_ref().is_some_and(|reads| reads.rests_in_the_middle(made.info.id)) {
             made.has.iter_mut().filter(|(what, _)| !matches!(*what, "b" | "p")).for_each(|(_, at)| *at = 0);
@@ -136,7 +158,7 @@ fn compare(what: &'static str, devices: impl Iterator<Item = Made>, dice: &mut D
         }
         let (mut ours, sdl) = (reads, oracle.ask(&made.line()));
         differ.there += usize::from(ours.is_some());
-        let when = |made: &Made| format!("{:04x?}, {:?}, {:?}", made.info.id, made.info.product, made.has);
+        let when = |made: &Made| format!("{:04x?}, {:?}, {:?} {}", made.info.id, made.info.product, made.has, own.borrow());
         let mut is_same = differ.same(|| when(&made), sdl, ours.as_mut().map(|ours| state(&ours.pad())));
         if let Some(ours) = &ours {
             is_same &= differ.also(|| when(&made), oracle.say("i"), in_words(&Info { rumble: ours.has_motors(), ..ours.info().clone() }));
@@ -184,24 +206,47 @@ fn joysticks() {
 #[test]
 #[ignore = "needs SDL and made-up libraries: tools/in-wine.sh"]
 fn xinputs_controllers() {
-    let (mut oracle, made_up, mut dice) = (Oracle::given(), made_up("XInput1_4.dll"), Dice::NEW);
-    let mut differ = Differ::new("of XInput's");
+    compare_xinputs("of XInput's", None);
+    // Steam's own are theirs too, and half of these are.
+    compare_xinputs("of XInput's or Steam's", Some(steams_file()));
+}
+
+fn compare_xinputs(what: &'static str, steams: Option<PathBuf>) {
+    let oracle = |own: &str| {
+        let mut program = Command::new(std::env::var("ANYPAD_ORACLE").unwrap());
+        if let Some(file) = &steams {
+            program.env("SteamVirtualGamepadInfo", file).env("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1");
+        }
+        Oracle::new(program.env("SDL_GAMECONTROLLERCONFIG", own))
+    };
+    let (mut main, made_up, mut dice) = (oracle(""), made_up("XInput1_4.dll"), Dice::NEW);
+    let mut differ = Differ::new(what);
     for _ in 0..400 {
         differ.devices += 1;
         let slot = dice.below(4) as u32;
         let kind = dice.one(&[1, 1, 1, 0, 2, 3, 4, 5, 6, 7, 8, 11, 19, 21]);
         let unknown = (0x1000 + dice.below(0x1000) as u16, dice.below(0x1_0000) as u16);
         let ids = [(0x045e, 0x028e), (0x045e, 0x02ea), (0, 0), (0xffff, 0), (VENDOR_VALVE, PRODUCT_STEAM_VIRTUAL_GAMEPAD), devices::lists::NO_JOYSTICK[0], unknown];
-        let id = dice.one(&ids);
-        let controller = format!("controller {slot} {kind} {:x} {:x} {:x} {:x} 0", dice.one(&[0, 2]), id.0, id.1, dice.below(3));
+        let id = if steams.is_some() && dice.below(2) == 0 { ids[4] } else { dice.one(&ids) };
+        let controller = format!("controller {slot} {kind} {:x} {:x} {:x} {:x} {}", dice.one(&[0, 2]), id.0, id.1, dice.below(3), dice.below(5));
         made_up(&controller);
+        let read = |own: &str| xinput::Asked::of(slot, Steam { gives_its_own: steams.is_some(), behind: steams.clone(), ..Steam::default() }, Own::here(own, None));
+        let mut ours = read("");
+        // Some have a mapping of their player's own, and some of those are for all of XInput's.
+        let mut its = None;
+        if differ.devices % 16 == 0
+            && let Some(read_so) = &ours
+        {
+            let line = players(read_so.info().guid, [6, 11, 1], &mut dice);
+            let line = if differ.devices % 32 == 0 { format!("xinput{}", &line[32..]) } else { line };
+            (its, ours) = (Some(oracle(&line)), read(&line));
+        }
+        let oracle = its.as_mut().unwrap_or(&mut main);
         let sdl = oracle.ask(&controller);
-        let mut ours = xinput::Asked::of(slot);
         differ.there += usize::from(ours.is_some());
         let mut is_same = differ.same(|| controller.clone(), sdl, ours.as_mut().map(|ours| state(&ours.pad())));
         if let Some(ours) = &ours {
-            is_same &= differ.also(|| controller.clone(), oracle.say("i"), in_words(ours.info()));
-            assert_eq!(ours.info().player, Some(slot as u8));
+            is_same &= differ.also(|| controller.clone(), oracle.say("i"), in_words(&ours.info()));
         }
         let mut packet = 0;
         for _ in 0..if ours.is_some() && is_same { 60 } else { 0 } {
@@ -246,7 +291,7 @@ fn hear(told: &Told, wanted: News) {
 #[test]
 #[ignore = "needs made-up libraries: tools/in-wine.sh"]
 fn a_joystick_comes_and_goes() {
-    let (made_up, (reader, told, _wanting)) = (made_up("dinput8.dll"), Reader::new(Steam::default()));
+    let (made_up, (reader, told, _wanting)) = (made_up("dinput8.dll"), Reader::new(Steam::default(), Arc::default()));
     let mapping = Mapping::parse("03000000341200007856000000000000,A Pad,a:b0,leftx:a0,").unwrap();
     let about = Info::mapped("A Pad", mapping.id, &mapping);
     reader.line().thread(move |line| drop(direct_input::read(&HSTRING::from(PATH), about, &mapping, &line)));
@@ -293,7 +338,7 @@ fn a_controller_is_a_gamepad() {
 #[test]
 #[ignore = "needs made-up libraries: tools/in-wine.sh"]
 fn a_controller_comes_and_goes() {
-    let (made_up, (reader, told, _wanting)) = (made_up("XInput1_4.dll"), Reader::new(Steam::default()));
+    let (made_up, (reader, told, _wanting)) = (made_up("XInput1_4.dll"), Reader::new(Steam::default(), Arc::default()));
     let mut slots = xinput::Slots::new();
     slots.look(&reader);
     assert!(told.take().is_empty());

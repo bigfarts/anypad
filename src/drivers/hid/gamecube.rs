@@ -44,10 +44,10 @@ impl Ranges {
     }
 }
 
-/// What one is. `rumble` is whether the adapter has the power for its motor.
-fn info(controller: &Controller, connection: Connection, rumble: bool) -> Info {
+/// What the one in a place is, which says whose it is. `rumble` is whether the adapter has the power for its motor.
+fn info(controller: &Controller, which: u8, connection: Connection, rumble: bool) -> Info {
     let buttons = vec![South, East, West, North, Start, RightShoulder, DPadUp, DPadDown, DPadLeft, DPadRight, Misc3, Misc4];
-    Info { buttons, connection, rumble, ..controller.info().named("Nintendo GameCube Controller") }
+    Info { buttons, connection, rumble, player: Some(which), ..controller.info().named("Nintendo GameCube Controller") }
 }
 
 /// One of Nintendo's.
@@ -63,7 +63,7 @@ fn nintendos(controller: &mut Controller) -> Result<(), Gone> {
         return Ok(());
     }
     controller.sleep(Duration::from_millis(10))?;
-    (0..CONTROLLERS as u8).for_each(|which| controller.found_in(which, info(controller, Connection::Wired, false), None));
+    (0..CONTROLLERS as u8).for_each(|which| controller.found_in(which, info(controller, which, Connection::Wired, false), None));
     let mut here = [const { None::<One> }; CONTROLLERS];
     // What every motor does, with the report's number.
     let mut motors = [0x11, 0, 0, 0, 0];
@@ -85,7 +85,7 @@ fn nintendos(controller: &mut Controller) -> Result<(), Gone> {
                     let connection = if place[0] & 0x20 != 0 { Connection::Wireless } else { Connection::Wired };
                     let rumbles = place[0] & 0x04 != 0 && connection == Connection::Wired;
                     if !one.as_ref().is_some_and(|one| (one.connection, one.rumbles) == (connection, rumbles)) {
-                        controller.is_in(which, info(controller, connection, rumbles));
+                        controller.is_in(which, info(controller, which, connection, rumbles));
                     }
                     let one = one.get_or_insert(One { ranges: Ranges::LEAST, connection, rumbles });
                     (one.connection, one.rumbles) = (connection, rumbles);
@@ -125,7 +125,7 @@ fn evoretros(controller: &mut Controller) -> Result<(), Gone> {
     // (Windows has a device for each.)
     let controllers = if cfg!(windows) { 1 } else { CONTROLLERS };
     for which in 0..controllers as u8 {
-        controller.found_in(which, info(controller, Connection::Wired, rumbles), None);
+        controller.found_in(which, info(controller, which, Connection::Wired, rumbles), None);
         controller.holds_in(which, Pad::default());
     }
     let mut ranges = [Ranges::LEAST; CONTROLLERS];

@@ -5,17 +5,21 @@
 //! system's own module lists and opens its HID devices, and reads the interfaces of its own it has for joysticks, whose
 //! numbers a [`mapping`] makes a gamepad's ([`numbered`]). What is no HID device to a system is read over raw USB, in
 //! [`usb`]. Each device has a thread, which tells of it ([`reader`]), and [`roster`] makes gamepads of what they tell and
-//! numbers them, for those that have lights to show whose they are.
+//! numbers them, for those that have lights to show whose they are. One that a driver reads may have a mapping of a
+//! player's own all the same ([`renumbered`]).
 
 pub mod hid;
 mod makers;
 pub mod reader;
+mod renumbered;
 pub mod roster;
 pub mod steam;
 pub mod usb;
 
-use crate::platform::Backend;
 use crate::gamepad::{Ask, Gamepad};
+use crate::mapping::Mapping;
+use crate::mapping::own::Own;
+use crate::platform::Backend;
 use crate::{Error, Event, Id};
 use reader::{Reader, Told};
 use roster::Roster;
@@ -32,11 +36,13 @@ pub struct Gamepads {
 }
 
 impl Gamepads {
-    /// Those the system's own part hands the reader, with `watch`.
-    pub fn open(watch: impl FnOnce(Arc<Reader>) -> io::Result<()>) -> Result<Gamepads, Error> {
-        let (reader, told, wanting) = Reader::new(Steam::here());
+    /// Those the system's own part hands the reader, with `watch`. `known` are the mappings it has that may be for what
+    /// the drivers here read, and `mappings` the game's own.
+    pub fn open(mappings: &str, known: &'static [Mapping], watch: impl FnOnce(Arc<Reader>) -> io::Result<()>) -> Result<Gamepads, Error> {
+        let own = Arc::new(Own::here(mappings, None));
+        let (reader, told, wanting) = Reader::new(Steam::here(), own.clone());
         watch(Arc::new(reader)).map_err(|why| Error(format!("watching for gamepads: {why}")))?;
-        Ok(Gamepads { roster: Roster::default(), told, wanting: Some(wanting) })
+        Ok(Gamepads { roster: Roster::new(own, known), told, wanting: Some(wanting) })
     }
 }
 

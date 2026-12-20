@@ -4,12 +4,11 @@ use crate::Button;
 #[cfg(target_os = "macos")]
 use crate::devices::UsbId;
 use crate::gamepad::{Battery, Connection, Finger, Info, Label, Light, Power, Sensed, Sensor};
-#[cfg(target_os = "macos")]
-use crate::mapping::guid::Guid;
-use crate::mapping::guid::crc16;
+use crate::mapping::guid::{Guid, crc16};
 use crate::mapping::{Input, Mapping};
 use crate::pads::{AXES, Pad};
 use std::io::{BufRead, BufReader, Lines, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
@@ -177,6 +176,51 @@ pub fn needs(mapping: &Mapping) -> [usize; 3] {
     counts
 }
 
+/// A line with a player's own mapping for a device with so many axes, buttons and hats: any of a gamepad's things is any
+/// of the device's, each once.
+pub fn players(id: Guid, [axes, buttons, hats]: [usize; 3], dice: &mut Dice) -> String {
+    let buttons = (0..buttons).map(|button| format!("b{button}"));
+    let hats = (0..hats).flat_map(|hat| [1, 2, 4, 8].map(|direction| format!("h{hat}.{direction}")));
+    players_of(id, 0..axes, buttons.chain(hats).collect(), dice)
+}
+
+/// The same for one with these axes, and these buttons and directions of hats.
+pub fn players_of(id: Guid, axes: impl IntoIterator<Item = usize>, mut has: Vec<String>, dice: &mut Dice) -> String {
+    for axis in axes {
+        match dice.below(4) {
+            0 => has.extend([format!("+a{axis}"), format!("-a{axis}")]),
+            1 => has.push(format!("a{axis}~")),
+            _ => has.push(format!("a{axis}")),
+        }
+    }
+    let mut gives: Vec<&str> = "a b x y back guide start leftstick rightstick leftshoulder rightshoulder dpup dpdown dpleft dpright misc1 misc2 misc3 \
+        misc4 misc5 misc6 paddle1 paddle2 paddle3 paddle4 touchpad lefttrigger righttrigger"
+        .split_whitespace()
+        .collect();
+    // (An axis is given whole, or one half of it.)
+    gives.extend([["leftx", "+leftx"], ["lefty", "-lefty"], ["rightx", "-rightx"], ["righty", "+righty"]].map(|either| either[usize::from(dice.below(4) == 0)]));
+    (1..gives.len()).rev().for_each(|at| gives.swap(at, dice.below(at + 1)));
+    (1..has.len()).rev().for_each(|at| has.swap(at, dice.below(at + 1)));
+    let binds: String = gives.into_iter().zip(has).map(|(gives, has)| format!("{gives}:{has},")).collect();
+    let more = dice.one(&["", "", "type:ps4,", "face:bayx,", "type:switchpro,face:sony,", "hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,"]);
+    format!("{},{},{binds}{more}", hex(id), dice.one(&["Mine", "*", "My, Pad"]).replace(',', ""))
+}
+
+fn hex(id: Guid) -> String {
+    id.0.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What Steam says is behind its own gamepads, the first four of them.
+pub const STEAMS: &str = "[slot 0]\nname=A Pad\nVID=0x054c\nPID=0x0ce6\ntype=ps5\n[slot 1]\nname=Another\nVID=1406\nPID=8201\ntype=switchpro\nhandle=0x1234567890\n\
+    [slot 2]\nname=The Third\nVID=0x045e\nPID=0x02ea\ntype=xboxone\nhandle=7\n[slot 3]\nname=Two Halves\nVID=0x057e\nPID=0x2008\ntype=joyconpair\n";
+
+/// The same in a file, for `SteamVirtualGamepadInfo`.
+pub fn steams_file() -> PathBuf {
+    let file = std::env::temp_dir().join(format!("anypad-steams-{}", std::process::id()));
+    std::fs::write(&file, STEAMS).unwrap();
+    file
+}
+
 /// A name that has this CRC.
 pub fn named(crc: u16) -> String {
     (0..u32::MAX).map(|number| format!("A Pad {number:x}")).find(|name| crc16(0, name.as_bytes()) == crc).unwrap()
@@ -253,6 +297,12 @@ impl Oracle {
         Oracle::new(&mut Command::new(std::env::var("ANYPAD_ORACLE").expect("ANYPAD_ORACLE is the program with SDL")))
     }
 
+    /// The same, with a player's own mappings in its environment.
+    #[cfg(not(target_os = "linux"))]
+    pub fn with(mappings: &str) -> Oracle {
+        Oracle::new(Command::new(std::env::var("ANYPAD_ORACLE").unwrap()).env("SDL_GAMECONTROLLERCONFIG", mappings))
+    }
+
     pub fn new(program: &mut Command) -> Oracle {
         // (SDL has one against twelve buttons, which it reads all the same.)
         let mut child = program.env("SDL_ASSERT", "ignore").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -318,7 +368,7 @@ pub fn in_words(info: &Info) -> String {
         info.name.clone(),
         info.pad_type.name().into(),
         format!("{:x}\t{:x}\t{:x}\t{:x}", info.vendor, info.product, info.version, info.firmware),
-        info.guid.0.iter().map(|byte| format!("{byte:02x}")).collect(),
+        hex(info.guid),
         info.serial.clone().unwrap_or_default(),
         connection.to_string(),
         can.into_iter().collect(),
@@ -327,6 +377,9 @@ pub fn in_words(info: &Info) -> String {
         format!("{:x}", bits(&mut BUTTONS.iter().map(|button| info.buttons.contains(button)))),
         format!("{:x}", bits(&mut AXES.iter().map(|axis| info.axes.contains(axis)))),
         labels.concat(),
+        format!("{:x}", info.steam_handle.unwrap_or_default()),
+        // (It is the only one there.)
+        info.player.unwrap_or_default().to_string(),
     ]
     .join("\t")
 }

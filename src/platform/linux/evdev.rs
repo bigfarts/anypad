@@ -15,7 +15,7 @@ use crate::mapping::{DOWN, Input, LEFT, Mapping, Output, RIGHT, Span, UP};
 use crate::mapping::numbered::{HIGH, LOW, Numbered};
 use crate::drivers::hid::LONGEST;
 use crate::drivers::reader::{Asked, Bell, Line, News, Reader};
-use crate::drivers::steam::Labels;
+use crate::drivers::steam::{Front, leading_number};
 use crate::gamepad::{Ask, GRAVITY, Info, Sensed, Sensor, SensorInfo};
 use crate::{Axis, Button};
 use rustix::fs::{major, minor};
@@ -215,7 +215,7 @@ impl About {
         joystick.motors = if writes { Motors::of(&joystick.device) } else { None };
         let guid = Guid::new(self.bus, (self.id.0, self.id.1, version), None, Some(&self.name), 0, 0);
         let automatic = || joystick.mapping(self.id.0, self.driver.as_deref() == Some(OsStr::new("xpad")));
-        let Some(mapping) = Mapping::find(reader.steam.mappings.iter().chain(EVDEV), guid).cloned().or_else(automatic) else {
+        let Some(mapping) = reader.own.find(EVDEV, guid).cloned().or_else(automatic).or_else(|| reader.own.any().cloned()) else {
             log::debug!("gamepad: {name} has no mapping: {guid:02x?}");
             return Ok(None);
         };
@@ -227,23 +227,21 @@ impl About {
         let is_xows = self.id == (VENDOR_MICROSOFT, PRODUCT_XBOX_ONE_S) && version == 0 && self.name == "Xbox One S Controller";
         let mut info = Info { rumble: joystick.motors.is_some(), serial: self.udev_serial.clone(), ..Info::mapped(name, guid, &mapping) };
         info.sensors = senses.as_ref().map(Senses::info).unwrap_or_default();
-        line.tell(0, News::BySystem { info: info.clone().into(), twins: if is_xows { Twins::None } else { Twins::OfId(self.id) } });
-        let (mut labels, slot, ringer) = (Labels::of(&reader.steam), self.slot, Ringer::new()?);
+        let (slot, mut front) = (self.slot, Front::of(&reader.steam));
+        front.look(Instant::now(), || slot);
+        line.tell(0, News::BySystem { info: front.info(&info, Some(&mapping)).into(), twins: if is_xows { Twins::None } else { Twins::OfId(self.id) } });
+        let ringer = Ringer::new()?;
         line.ring_with(ringer.bell());
         let (thread, comes) = channel();
         let unfelt = (senses.is_none() && !self.serial.is_empty()).then(|| Unfelt { serial: self.serial.clone(), thread, bell: ringer.bell() });
         joystick.senses = senses;
         line.thread(move |line| {
-            if let Err(why) = joystick.read(numbered, info, &line, &ringer, &comes, || labels.now(|| slot)) {
+            if let Err(why) = joystick.read(numbered, (info, mapping), &line, &ringer, &comes, (front, slot)) {
                 log::debug!("gamepad: a joystick is gone: {why}");
             }
         });
         Ok(unfelt)
     }
-}
-
-fn leading_number(text: &str) -> Option<u32> {
-    text[..text.find(|letter: char| !letter.is_ascii_digit()).unwrap_or(text.len())].parse().ok()
 }
 
 /// Ask a device for something, whose number is this: `EVIOCG...`.
@@ -527,9 +525,10 @@ impl Joystick {
         Some(Mapping::made(Guid::default(), binds))
     }
 
-    /// Read it till it is gone, or not wanted. Its sensors may come later.
-    fn read(mut self, mut numbered: Numbered, mut info: Info, line: &Line, ringer: &Ringer, comes: &Receiver<Senses>, mut by_label: impl FnMut() -> bool) -> io::Result<()> {
-        numbered.by_label = by_label();
+    /// Read it till it is gone, or not wanted. Its sensors may come later, and it may be a `front` of Steam's, with the
+    /// number it has there.
+    fn read(mut self, mut numbered: Numbered, (mut info, mapping): (Info, Mapping), line: &Line, ringer: &Ringer, comes: &Receiver<Senses>, (mut front, slot): (Front, Option<u32>)) -> io::Result<()> {
+        numbered.by_label = front.by_label();
         self.ask_all(&mut numbered)?;
         let mut held = numbered.pad();
         line.tell(0, News::Holds(held));
@@ -546,13 +545,19 @@ impl Joystick {
                     Ask::Player(_) | Ask::RumbleTriggers(..) | Ask::Light(_) | Ask::Send(_) => {}
                 }
             }
-            if let Ok(senses) = comes.try_recv() {
+            let senses = comes.try_recv().ok();
+            let has_come = senses.is_some();
+            if let Some(senses) = senses {
                 info.sensors = senses.info();
                 self.senses = Some(senses);
-                line.tell(0, News::Is(info.clone().into()));
+            }
+            if front.look(Instant::now(), || slot) || has_come {
+                numbered.by_label = front.by_label();
+                line.tell(0, News::Is(front.info(&info, Some(&mapping)).into()));
             }
             let sensors = self.senses.as_mut().and_then(|senses| senses.opened(feels));
-            let wait = asked.due().map_or(LONGEST, |due| due.saturating_duration_since(Instant::now()).min(LONGEST));
+            let due = [asked.due(), front.due()].into_iter().flatten().min();
+            let wait = due.map_or(LONGEST, |due| due.saturating_duration_since(Instant::now()).min(LONGEST));
             // (Where there are no sensors, it is looked at twice.)
             let [says, has_felt] = ringer.wait_for_two([&self.device, sensors.unwrap_or(&self.device)], wait)?;
             if has_felt && feels && let Some(senses) = &mut self.senses {
@@ -561,7 +566,6 @@ impl Joystick {
             if !says {
                 continue;
             }
-            numbered.by_label = by_label();
             for what in events(&mut self.device, &mut lost)? {
                 match what {
                     Said::Is(KEY, code, at) => self.press(&mut numbered, code, at != 0),

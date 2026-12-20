@@ -12,7 +12,7 @@ use crate::devices::ids::*;
 use crate::mapping::{DOWN, LEFT, Mapping, RIGHT, UP};
 use crate::mapping::numbered::{HIGH, LOW, Numbered};
 use crate::drivers::reader::{Asked, Line, News, Reader};
-use crate::drivers::steam::Labels;
+use crate::drivers::steam::{Front, slot_by_name};
 use crate::gamepad::{Ask, Info};
 use objc2_core_foundation::{CFArray, CFRetained};
 use objc2_io_kit::{IOHIDDevice, IOHIDElement, IOHIDElementType, kIOReturnSuccess};
@@ -29,12 +29,13 @@ pub(super) fn otherwise(reader: &Reader, device: &IOHIDDevice, info: &Listed) ->
     if !info.driver_360 && game_controller::reads(device) {
         return None;
     }
-    let (id, mut labels) = (info.id, Labels::of(&reader.steam));
+    let (id, mut front) = (info.id, Front::of(&reader.steam));
+    front.look(Instant::now(), || slot);
     let serial = (!info.serial.is_empty()).then(|| info.serial.clone());
     let about = Info { serial, rumble: has_motors(device.service()), ..Info::mapped(&info.name(), guid, &mapping) };
     Some(Box::new(move |mut device: Opened, line: &Line| {
-        line.tell(0, News::BySystem { info: about.into(), twins: Twins::OfId(id) });
-        if let Err(why) = read(&mut device, id == NACON_UNLIMITED, &mapping, || labels.now(|| slot), line, id) {
+        line.tell(0, News::BySystem { info: front.info(&about, Some(&mapping)).into(), twins: Twins::OfId(id) });
+        if let Err(why) = read(&mut device, &about, &mapping, (front, slot), line, id) {
             log::debug!("gamepad: a joystick is gone: {why}");
         }
     }))
@@ -53,18 +54,16 @@ pub(super) fn mapping(reader: &Reader, info: &Listed, first: (u16, u16)) -> Opti
         return None;
     }
     let guid = Guid::new(bus::USB, (info.id.0, info.id.1, info.version), Some(&info.maker), Some(&info.product), 0, 0);
-    let mapping = Mapping::find(reader.steam.mappings.iter().chain(IOKIT), guid)?;
-    // ("GamePad-1" is the first.)
-    let is_steams = info.id == (VENDOR_MICROSOFT, PRODUCT_XBOX360_WIRED_CONTROLLER);
-    let slot = info.product.strip_prefix("GamePad-").filter(|_| is_steams).and_then(|number| number.parse::<u32>().ok()?.checked_sub(1));
-    Some((guid, mapping.clone(), slot))
+    let mapping = reader.own.find(IOKIT, guid).or(reader.own.any())?;
+    Some((guid, mapping.clone(), slot_by_name(info.id, &info.product)))
 }
 
-/// Read it till it is gone, or not wanted.
-fn read(device: &mut Opened, unlimited: bool, mapping: &Mapping, mut by_label: impl FnMut() -> bool, line: &Line, id: devices::UsbId) -> io::Result<()> {
+/// Read it till it is gone, or not wanted. It may be a `front` of Steam's, with the number it has there.
+fn read(device: &mut Opened, about: &Info, mapping: &Mapping, (mut front, slot): (Front, Option<u32>), line: &Line, id: devices::UsbId) -> io::Result<()> {
+    let unlimited = id == NACON_UNLIMITED;
     let mut elements = Elements::of(elements(&device.device));
     let mut numbered = Numbered::new(mapping, elements.counts(), &Numbered::rests(id, elements.axes.len()));
-    numbered.by_label = by_label();
+    numbered.by_label = front.by_label();
     // (Where its axes rest may be known before it says anything. Its hats would all be up.)
     elements.turn_axes(&mut numbered, unlimited, |element| value(&device.device, element));
     let mut held = numbered.pad();
@@ -81,11 +80,15 @@ fn read(device: &mut Opened, unlimited: bool, mapping: &Mapping, mut by_label: i
         if !line.wanted() {
             return Ok(());
         }
-        let wait = asked.due().map_or(LONGEST, |due| due.saturating_duration_since(Instant::now()).min(LONGEST));
+        if front.look(Instant::now(), || slot) {
+            numbered.by_label = front.by_label();
+            line.tell(0, News::Is(front.info(about, Some(mapping)).into()));
+        }
+        let due = [asked.due(), front.due()].into_iter().flatten().min();
+        let wait = due.map_or(LONGEST, |due| due.saturating_duration_since(Instant::now()).min(LONGEST));
         if device.read(wait)?.is_none() {
             continue;
         }
-        numbered.by_label = by_label();
         elements.turn_axes(&mut numbered, unlimited, |element| value(&device.device, element));
         elements.press(&mut numbered, |element| value(&device.device, element));
         if held != numbered.pad() {

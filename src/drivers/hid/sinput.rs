@@ -7,6 +7,7 @@ use super::{Controller, GRAVITY, Gone, Kind, STICKS, TRIGGERS, address, bytes, c
 use crate::devices::PadType;
 use crate::devices::ids::*;
 use crate::gamepad::{Ask, Battery, Finger, Info, Labels, Light, Power, Sensor, SensorInfo};
+use crate::mapping::{Output, Span};
 use crate::pads::Pad;
 use crate::{Axis, Button, Button::*};
 use std::time::Duration;
@@ -77,12 +78,12 @@ fn sinput(controller: &mut Controller) -> Result<(), Gone> {
         rumble: has(0x01),
         light: if answer[3] & 0x02 != 0 { Light::Color } else { Light::None },
         player_light: has(0x02),
-        labels: match answer[5] >> 5 {
+        labels: Some(match answer[5] >> 5 {
             2 => Labels::GameCube,
             3 => Labels::Nintendo,
             4 => Labels::PlayStation,
             _ => Labels::Xbox,
-        },
+        }),
         ..info
     };
     let scales = [
@@ -262,9 +263,64 @@ impl Parts {
     }
 }
 
+/// The buttons in the order of their numbers, where triggers that are buttons have some too, and the axes, of one that
+/// has these [`Parts::styles`]. (There are more buttons than names for them, and those without one have a number too.)
+pub fn numbers(mut styles: u16) -> (Vec<Option<Output>>, Vec<Axis>) {
+    let mut style = |ways: u16| {
+        let style = usize::from(styles % ways);
+        styles /= ways;
+        style
+    };
+    let (unnamed, touches, meta, paddles, trigger, bumpers, sticks) = (style(5), style(3), style(4), style(3), style(4), style(3), style(4));
+    let (left, right) = (sticks & 1 != 0, sticks & 2 != 0);
+    const UNNAMED: [Button; 5] = [Misc2, Misc3, Misc4, Misc5, Misc6];
+    let mut more = UNNAMED.into_iter().skip(if trigger == 3 { unnamed.max(1) } else { unnamed });
+
+    let mut has: Vec<Option<Output>> = Vec::new();
+    let mut add = |buttons: &[Button]| has.extend(buttons.iter().map(|button| Some(Output::Press(*button))));
+    add(&[South, East, West, North]);
+    add(if left { &[LeftStick] } else { &[] });
+    add(if right { &[RightStick] } else { &[] });
+    add(&[LeftShoulder, RightShoulder][..bumpers]);
+    match trigger {
+        2 => has.extend(TRIGGERS.map(|axis| Some(Output::Move(axis, Span::Whole)))),
+        3 => has.extend([more.next(), more.next()].map(|button| button.map(Output::Press))),
+        _ => {}
+    }
+    let mut add = |buttons: &[Button]| has.extend(buttons.iter().map(|button| Some(Output::Press(*button))));
+    add(if paddles > 0 { &[LeftPaddle1, RightPaddle1] } else { &[] });
+    add(&[Start]);
+    add(&[Back, Guide, Misc1][..meta]);
+    add(if paddles > 1 { &[LeftPaddle2, RightPaddle2] } else { &[] });
+    add(if touches > 0 { &[Touchpad] } else { &[] });
+    if touches > 1 {
+        has.push(more.next().map(Output::Press));
+    }
+    has.extend(UNNAMED[..unnamed].iter().map(|button| Some(Output::Press(*button))));
+
+    let axes = [(left, [Axis::LeftX, Axis::LeftY]), (right, [Axis::RightX, Axis::RightY]), (trigger & 1 != 0, TRIGGERS)];
+    (has, axes.into_iter().filter(|(there, _)| *there).flat_map(|(_, axes)| axes).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What one has by its styles is what it has.
+    #[test]
+    fn all_it_has_is_numbered() {
+        for has in (0..=0xff).step_by(0x10) {
+            for buttons in (0..0x1_0000_u32).step_by(7) {
+                let parts = Parts::new(has, [buttons as u8, (buttons >> 8) as u8, (buttons >> 13) as u8]);
+                let (numbered, axes) = numbers(parts.styles);
+                let d_pad = |button: &Button| matches!(button, DPadUp | DPadDown | DPadLeft | DPadRight);
+                let missing = parts.buttons.iter().map(|(.., button)| *button).find(|button| !d_pad(button) && !numbered.contains(&Some(Output::Press(*button))));
+                assert_eq!(missing, None, "{has:x}, {buttons:x}: {numbered:?}");
+                let turned = |axis: &Axis| axes.contains(axis) || numbered.contains(&Some(Output::Move(*axis, Span::Whole)));
+                assert!(parts.axes().iter().all(turned), "{has:x}, {buttons:x}: {axes:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_controller_has_what_it_says() {

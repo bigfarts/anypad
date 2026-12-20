@@ -33,8 +33,8 @@ use windows::core::{GUID, HRESULT, HSTRING, Owned, PCWSTR};
 pub use crate::drivers::Gamepads;
 
 /// Start reading gamepads.
-pub fn open() -> Result<Gamepads, Error> {
-    Gamepads::open(|reader| {
+pub fn open(mappings: &str) -> Result<Gamepads, Error> {
+    Gamepads::open(mappings, &[], |reader| {
         watch(reader.clone())?;
         usb::watch(reader, |_| {})
     })

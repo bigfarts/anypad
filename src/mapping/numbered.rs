@@ -40,7 +40,7 @@ impl Numbered {
     /// One with so many axes, buttons and hats. `rests` are where its axes are known to rest; the others are asked.
     pub fn new(mapping: &Mapping, [axes, buttons, hats]: [usize; 3], rests: &[i32]) -> Numbered {
         let binds = mapping.binds.to_vec();
-        let mut places: Vec<_> = (0..axes).map(|axis| Place { at: 0, rest: rests.get(axis).copied(), ..Place::default() }).collect();
+        let mut places: Vec<_> = (0..axes).map(|axis| Place { at: rests.get(axis).copied().unwrap_or_default(), rest: rests.get(axis).copied(), ..Place::default() }).collect();
         for (output, input) in &binds {
             if let (Output::Move(Axis::TriggerLeft | Axis::TriggerRight, _), Some((axis, (from, _)))) = (output, axis_range(*input))
                 && let Some(place) = places.get_mut(axis)
@@ -56,6 +56,18 @@ impl Numbered {
     #[cfg_attr(not(any(android, test)), allow(dead_code))]
     pub fn unasked(mut self) -> Numbered {
         self.axes.iter_mut().for_each(|place| place.end = None);
+        self
+    }
+
+    /// The same, of one whose axes are known to be where they say from the first.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    pub fn sure(mut self) -> Numbered {
+        for place in &mut self.axes {
+            (place.at, place.heard_again, place.moved) = (place.rest.unwrap_or_default(), true, true);
+        }
+        for number in 0..self.axes.len() {
+            self.turn(number, self.axes[number].at);
+        }
         self
     }
 
@@ -78,10 +90,15 @@ impl Numbered {
             None => (axis.rest, axis.at) = (Some(at), axis.end.unwrap_or(at)),
             Some(rest) if says_nothing(rest) => (axis.rest, axis.at) = (Some(at), at),
             Some(_) if at == axis.at => {}
-            Some(_) => {
+            Some(rest) => {
                 axis.heard_again = true;
-                if axis.moved || (at - axis.at).abs() > JITTER {
+                let had_moved = axis.moved;
+                if had_moved || (at - axis.at).abs() > JITTER {
                     (axis.moved, axis.at) = (true, at);
+                    // (It gave what it does where it rested, and lets go of that.)
+                    if !had_moved {
+                        self.turn(number, rest);
+                    }
                     self.turn(number, at);
                 }
             }
@@ -248,6 +265,22 @@ mod tests {
         assert!(!pad.pad().held(Button::DPadRight), "less than half the way");
         pad.axis(1, LOW);
         assert_eq!(pad.pad().axis(Axis::TriggerRight), 1.0);
+    }
+
+    /// A stick's two halves may be two axes. One that leaves where it rested lets go of the stick, whatever the other does.
+    #[test]
+    fn an_axis_was_where_it_rested() {
+        let mut pad = numbered("-lefty:-a0,+lefty:+a1", &[]);
+        pad.axis(0, -9000);
+        pad.axis(1, 0);
+        pad.axis(1, HIGH);
+        assert_eq!(pad.pad().axis(Axis::LeftY), 1.0);
+        pad.axis(0, 300);
+        assert_eq!(pad.pad().axis(Axis::LeftY), 0.0);
+        // (A trigger that is known to rest at its low end hasn't moved there.)
+        let mut pad = numbered("a:a0~", &[LOW]);
+        pad.axis(0, LOW);
+        assert!(!pad.pad().held(Button::South));
     }
 
     #[test]

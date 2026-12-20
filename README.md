@@ -50,6 +50,14 @@ The desktops share one driver for each kind of controller that says more over HI
 Any other joystick is a gamepad if one of the mappings SDL has for that system is for it (about 800 in all), or if the
 system says which button is which.
 
+A game can bring more mappings with `Gamepads::with_mappings`, such as the
+[list that many games share](https://github.com/mdqinc/SDL_GameControllerDB). Players can have some of their own, in the
+environment as SDL has them (`SDL_GAMECONTROLLERCONFIG`), which is also how Steam hands them to a game. Those may be for
+the controllers above too.
+
+Where Steam puts gamepads of its own in front of a player's, `Info` is about the controller behind each, and they have the
+players' numbers that Steam gives them.
+
 A gamepad also says what it is, how full its battery is, where fingers are on its touchpads, and how it is moved. It can
 rumble, show a color and which player's it is, and be sent reports of its own kind. `Info` says which of these it has:
 
@@ -65,21 +73,14 @@ rumble, show a color and which player's it is, and be sent reports of its own ki
 
 ### What it doesn't do
 
-It isn't all of SDL's yet:
-
-- Steam's own gamepads are named as Steam's. SDL says what controller is behind each.
-- Mappings of the program's own can't be added. Those Steam hands a game (`SDL_GAMECONTROLLERCONFIG`) are taken for
-  joysticks, and not for controllers with a driver here.
-- What SDL only does if it is told to by a hint isn't there.
-
-Joysticks that no mapping makes a gamepad are left out.
+Joysticks that no mapping makes a gamepad are left out, and so is what SDL only does if it is told to by a hint.
 
 It has been compared with SDL on made-up controllers, and hardly tried with real ones.
 
 ### What each system needs
 
-- **macOS** 11 or later. The controllers only the system can read, such as some of Xbox's over USB, are there while the main thread
-  runs its run loop. A program with a window does that anyway.
+- **macOS** 11 or later. The controllers only the system can read, such as some of Xbox's over USB, are there while the
+  main thread runs its run loop. A program with a window does that anyway.
 - **Linux**: the user must be allowed to read `/dev/hidraw*` and `/dev/bus/usb`, for which most distributions have a package
   with Steam's udev rules. A controller this may not open is read through evdev.
 - **iOS** 14 or later. Make and poll `Gamepads` on the main thread.
@@ -111,6 +112,8 @@ the browser and for Android. `build.sh` and `build-systems.sh` there say how to 
 The main differences from SDL, all on purpose:
 
 - Buttons and sticks that are already held when a controller comes are reported at once.
+- Where a mapping has SDL's events and its functions say different things of an axis, it is where the events have it.
+- A mapping that names no system is for every one. SDL leaves those out of a file.
 - A press of the guide button ends when it is let go. SDL makes it a quarter of a second long at least.
 - A DualSense that comes over Bluetooth is sent its lights again once it has shown that it is connected, as it doesn't
   listen till then.
@@ -121,7 +124,8 @@ The main differences from SDL, all on purpose:
 - On macOS, an axis that goes past the end it says it has stays at that end. SDL has it wrap around.
 - On Windows, joysticks that say they are for simulations are not read.
 - On Android, a keyboard is no gamepad, though Android says its arrows are a d-pad. SDL makes one of it.
-- On Android, SDL reads some controllers itself over USB and Bluetooth. Here all are read through the system.
+- On Android, SDL reads some controllers itself over USB and Bluetooth. Here all are read through the system. It also looks
+  for a file of mappings among the app's own, which a game does here.
 
 ## License
 

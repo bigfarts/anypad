@@ -140,7 +140,7 @@ struct Told {
 impl Told {
     /// One the framework has just listed, if it is a gamepad.
     fn of(controller: &Retained<GCController>, reader: &Reader) -> Option<Told> {
-        let (reading, layout) = Reading::of(controller, &reader.steam.mappings)?;
+        let (reading, layout) = Reading::of(controller, &reader.own)?;
         if reader.steam.keeps(System::MacOs, layout.id, 0) {
             return None;
         }
@@ -308,7 +308,7 @@ mod tests {
             let controller: Retained<MadeController> = msg_send![super(MadeController::alloc().set_ivars(profile)), init];
             (axis, button, controller.into_super())
         };
-        let (reader, told, _wanting) = Reader::new(Steam::default());
+        let (reader, told, _wanting) = Reader::new(Steam::default(), Arc::default());
         let mut reading = Told::of(&controller, &reader).unwrap();
         assert!(!button.ivars().1.get(), "the system's use of it is off");
         let mut look = || {
@@ -331,7 +331,7 @@ mod tests {
     /// The run loop reads them for as long as they are wanted, and has nothing left of it then.
     #[test]
     fn the_run_loop_lets_go() {
-        let (reader, _, wanting) = Reader::new(Steam::default());
+        let (reader, _, wanting) = Reader::new(Steam::default(), Arc::default());
         let reader = Arc::new(reader);
         let run_loop = CFRunLoop::current().unwrap();
         watch_in(&run_loop, reader.clone());

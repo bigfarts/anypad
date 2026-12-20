@@ -3,7 +3,7 @@
 #   tools/against-sdl/build-systems.sh <evdev, macos, windows, browser or android> <an SDL source folder> <a folder it was built in for that system, with libSDL3.a> <that system's compiler> <its ar> <the program to make>
 # (For Linux, CMake's SDL_UNIX_CONSOLE_BUILD makes one that needs no display.) Then, with it as ANYPAD_ORACLE:
 #   tools/in-linux.sh ... evdev::against_sdl --ignored --nocapture
-#   cargo test macos::against_sdl -- --ignored --nocapture
+#   DYLD_INSERT_LIBRARIES=$ANYPAD_ORACLE.dylib cargo test macos::against_sdl -- --ignored --nocapture
 # A browser's and Android's are made of SDL for macOS, and asked by:
 #   cargo test web::against_sdl -- --ignored --nocapture
 #   cargo test android::against_sdl -- --ignored --nocapture

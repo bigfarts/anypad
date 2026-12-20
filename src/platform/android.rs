@@ -16,6 +16,7 @@ mod reading;
 
 use super::Backend;
 use crate::gamepad::{Ask, Gamepad, Info, Sensed};
+use crate::mapping::own::Own;
 use crate::pads::{Pad, Pads};
 use crate::rumbles::Rumbles;
 use crate::{Error, Event, Id};
@@ -39,6 +40,8 @@ struct Attached {
     devices: HashMap<i32, Option<Reading>>,
     /// What is to be told of them.
     news: Vec<(i32, News)>,
+    /// The game's own mappings, as it has them.
+    mappings: String,
 }
 
 enum News {
@@ -67,8 +70,8 @@ pub struct Gamepads {
 }
 
 /// Start reading gamepads.
-pub fn open() -> Result<Gamepads, Error> {
-    *attached() = Some(Attached::default());
+pub fn open(mappings: &str) -> Result<Gamepads, Error> {
+    *attached() = Some(Attached { mappings: mappings.into(), ..Attached::default() });
     Ok(Gamepads { pads: Pads::default(), rumbles: Rumbles::default(), start: Instant::now(), listed: None })
 }
 
@@ -231,13 +234,13 @@ fn gamepads<'local>(env: &mut Env<'local>) -> jni::errors::Result<JClass<'local>
 /// Find out what a device is, if it isn't known yet.
 fn meet(env: &mut Env, id: i32) -> jni::errors::Result<()> {
     // (An id below 0 is the keyboard on the screen.)
-    if id < 0 || attached().as_ref().is_none_or(|attached| attached.devices.contains_key(&id)) {
+    let Some(mappings) = attached().as_ref().filter(|attached| id >= 0 && !attached.devices.contains_key(&id)).map(|attached| attached.mappings.clone()) else {
         return Ok(());
-    }
+    };
     // (Each leaves its objects behind, of which there is only so much room.)
     let found = env.with_local_frame(64, |env| -> jni::errors::Result<_> {
         let version = env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()?;
-        Ok(device(env, id)?.and_then(|device| Reading::of(&device, version, &[])))
+        Ok(device(env, id)?.and_then(|device| Reading::of(&device, version, &Own::here(&mappings, Some(version)))))
     })?;
     if let Some(attached) = &mut *attached() {
         attached.add(id, found);

@@ -10,6 +10,7 @@
 use super::Backend;
 use super::apple::Reading;
 use crate::gamepad::{Ask, Gamepad};
+use crate::mapping::own::Own;
 use crate::pads::Pads;
 use crate::rumbles::Rumbles;
 use crate::{Error, Event, Id};
@@ -23,11 +24,13 @@ pub struct Gamepads {
     controllers: Vec<(Retained<GCController>, Option<Reading>)>,
     rumbles: Rumbles<usize>,
     start: Instant,
+    /// The game's own mappings.
+    own: Own,
 }
 
 /// Start reading gamepads.
-pub fn open() -> Result<Gamepads, Error> {
-    Ok(Gamepads { pads: Pads::default(), controllers: Vec::new(), rumbles: Rumbles::default(), start: Instant::now() })
+pub fn open(mappings: &str) -> Result<Gamepads, Error> {
+    Ok(Gamepads { own: Own::here(mappings, None), pads: Pads::default(), controllers: Vec::new(), rumbles: Rumbles::default(), start: Instant::now() })
 }
 
 impl Backend for Gamepads {
@@ -40,7 +43,7 @@ impl Backend for Gamepads {
         }
         for controller in listed {
             if !self.controllers.iter().any(|(known, _)| *known == controller) {
-                let reading = Reading::of(&controller, &[]).map(|(reading, layout)| {
+                let reading = Reading::of(&controller, &self.own).map(|(reading, layout)| {
                     self.pads.connect(&key(&controller), reading.info(&layout));
                     reading
                 });
@@ -108,7 +111,7 @@ mod tests {
     #[test]
     fn the_controllers_are_read() {
         use super::Backend;
-        let events = super::open().unwrap().poll();
+        let events = super::open("").unwrap().poll();
         if let Some(first) = events.first() {
             assert!(matches!(first.kind, crate::EventKind::Connected));
         }

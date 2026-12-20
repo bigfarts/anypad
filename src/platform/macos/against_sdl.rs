@@ -13,7 +13,9 @@ use crate::devices::{Kind, kind};
 use crate::drivers::hid::Listed;
 use crate::devices::ids::*;
 use crate::mapping::numbered::Numbered;
-use crate::oracle::{Dice, Differ, Oracle, in_words, named, near, needs, state};
+use crate::mapping::own::Own;
+use crate::mapping::guid::{Guid, bus};
+use crate::oracle::{Dice, Differ, Oracle, in_words, named, near, needs, players, state};
 use crate::drivers::reader::Reader;
 use crate::drivers::steam::Steam;
 use objc2::rc::Retained;
@@ -153,7 +155,6 @@ fn jumbled(like: &Hid, dice: &mut Dice) -> Hid {
 #[ignore = "needs SDL: tools/against-sdl/build-systems.sh"]
 fn joysticks() {
     let (mut oracle, mut dice) = (Oracle::given(), Dice::NEW);
-    let (reader, ..) = Reader::new(Steam { gives_its_own: false, ..Steam::default() });
     let mut known: Vec<Hid> = IOKIT.iter().map(|mapping| of_mapping(mapping, &mut dice)).collect();
     // (With a maker's name its own is another name, so it has any mapping of its id that asks for none.)
     let mut unlimited = known[0].clone();
@@ -166,8 +167,19 @@ fn joysticks() {
         for mut hid in devices {
             differ.devices += 1;
             let goes_beyond = differ.devices % 2 == 0;
-            let ours = mapping(&reader, &hid.info, (1, hid.first));
+            // Some have a mapping of their player's own, and some of those are for any device.
+            let (own, is_any) = (differ.devices % 8 == 0, differ.devices % 24 == 0);
+            if is_any {
+                (hid.info.id, hid.info.version) = ((0x1234, 0x4321), 1);
+            }
             let mut elements = Elements::of(hid.listed());
+            let guid = Guid::new(bus::USB, (hid.info.id.0, hid.info.id.1, hid.info.version), Some(&hid.info.maker), Some(&hid.info.product), 0, 0);
+            let line = if own { players(guid, elements.counts(), &mut dice) } else { String::new() };
+            let line = if is_any { format!("default{}", &line[32..]) } else { line };
+            let mut its = own.then(|| Oracle::with(&line));
+            let oracle = its.as_mut().unwrap_or(&mut oracle);
+            let (reader, ..) = Reader::new(Steam::default(), Own::here(&line, None).into());
+            let ours = mapping(&reader, &hid.info, (1, hid.first));
             let rests = Numbered::rests(hid.info.id, elements.axes.len());
             // (Those known to rest in the middle do. SDL doesn't say if they are elsewhere at first.)
             if !rests.is_empty() {
@@ -300,7 +312,7 @@ const MORE: [&[&str]; 7] =
 #[test]
 #[ignore = "needs SDL: tools/against-sdl/build-systems.sh"]
 fn game_controllers() {
-    let (mut oracle, made_up, mut dice) = (Oracle::given(), MadeUp::given(), Dice::NEW);
+    let (mut main, made_up, mut dice) = (Oracle::given(), MadeUp::given(), Dice::NEW);
     let (mut differ, mut seen, start) = (Differ::new("of the framework's"), HashSet::new(), Instant::now());
     let (mut asked, mut felt) = (0, 0);
     for number in 0..3000 {
@@ -325,7 +337,23 @@ fn game_controllers() {
         };
         let line = format!("gc\t{category}\t{name}\t{}", parts.join("\t"));
         let controller = made_up.controller(&line);
-        let mut ours = Reading::of(&controller, &[]);
+        let mut ours = Reading::of(&controller, &Own::default());
+        // Some have a mapping of their player's own.
+        let mut its = None;
+        if number % 50 == 49
+            && let Some((_, layout)) = &ours
+        {
+            let line = players(layout.guid, [layout.axes.len(), layout.buttons.len(), 0], &mut dice);
+            its = Some(Oracle::with(&line));
+            // (The first one's gestures are the system's again before there is another.)
+            drop(ours.take());
+            ours = Reading::of(&controller, &Own::here(&line, None));
+            // (SDL reads one twice as it opens it, and takes a trigger to have moved then that isn't where one rests.)
+            if let Some((ours, _)) = &mut ours {
+                ours.pad();
+            }
+        }
+        let oracle = its.as_mut().unwrap_or(&mut main);
         // (SDL keeps the mapping it makes, and uses it for another that has the same id by chance.)
         if ours.as_ref().is_some_and(|(_, layout)| !seen.insert(layout.mapping.id.with_crc(0).0)) {
             continue;
