@@ -175,8 +175,9 @@ pub enum EventKind {
 }
 
 /// A gamepad, from its [`EventKind::Connected`] to its [`EventKind::Disconnected`]. One attached again has a new id.
+/// (The number means nothing. A game's own tests can make one up.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Id(u32);
+pub struct Id(pub u32);
 
 /// A button, by where it is. (The triggers are axes: [`Axis::LeftTrigger`] and [`Axis::RightTrigger`].)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
